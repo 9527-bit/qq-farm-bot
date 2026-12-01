@@ -6,18 +6,19 @@ import AdminSystemPanel from '@/components/admin/AdminSystemPanel.vue'
 import ConfirmModal from '@/components/ConfirmModal.vue'
 import AccountFeatureSettings from '@/components/settings/AccountFeatureSettings.vue'
 import AccountSettingsTab from '@/components/settings/AccountSettingsTab.vue'
-import AutoCodeRefreshCard from '@/components/settings/AutoCodeRefreshCard.vue'
 import DeviceProtocolCard from '@/components/settings/DeviceProtocolCard.vue'
 import OfflineReminderCard from '@/components/settings/OfflineReminderCard.vue'
+import PasswordChangeCard from '@/components/settings/PasswordChangeCard.vue'
+import WxKickoutReloginCard from '@/components/settings/WxKickoutReloginCard.vue'
 import BaseButton from '@/components/ui/BaseButton.vue'
 import { useAccountSettings } from '@/composables/settings/useAccountSettings'
 import { useAutomationSettings } from '@/composables/settings/useAutomationSettings'
 import { useStrategySettings } from '@/composables/settings/useStrategySettings'
 import { useUserSettings } from '@/composables/settings/useUserSettings'
+import { useWxKickoutRelogin } from '@/composables/settings/useWxKickoutRelogin'
 import { useAdminSystemConfig } from '@/composables/useAdminSystemConfig'
-import PasswordChangeCard from '@/components/settings/PasswordChangeCard.vue'
-import { useUserStore } from '@/stores/user'
 import { useSettingStore } from '@/stores/setting'
+import { useUserStore } from '@/stores/user'
 
 const settingStore = useSettingStore()
 const userStore = useUserStore()
@@ -181,12 +182,25 @@ const {
 const {
   localAutomationSettings,
   localAutoCodeRefresh,
-  autoCodeRefreshing,
   fertilizerLandTypeOptions,
   fertilizerOptions,
   syncLocalAutomationSettings,
-  runAutoCodeRefreshNow,
 } = useAutomationSettings({
+  currentAccountId,
+  showAlert,
+})
+
+const {
+  wxKickoutReloginConfig,
+  wxKickoutReloginStatus,
+  wxKickoutReloginError,
+  wxKickoutReloginSaving,
+  wxKickoutReloginRefreshing,
+  syncWxKickoutReloginConfig,
+  loadWxKickoutReloginStatus,
+  saveWxKickoutRelogin,
+  runWxKickoutRefreshNow,
+} = useWxKickoutRelogin({
   currentAccountId,
   showAlert,
 })
@@ -206,7 +220,6 @@ const {
 })
 
 const accountSettingsSaving = ref(false)
-const autoCodeRefreshSaving = ref(false)
 const systemSettingsSaving = ref(false)
 const anySystemSaving = computed(() => systemSettingsSaving.value || systemConfigSaving.value || captureConfigSaving.value || deviceProtocolSaving.value)
 
@@ -216,6 +229,7 @@ function buildCurrentAccountConfig() {
     ...localStrategySettings.value,
     ...localAutomationSettings.value,
     autoCodeRefresh: localAutoCodeRefresh.value,
+    wxKickoutRelogin: wxKickoutReloginConfig.value,
   }
 }
 
@@ -235,24 +249,6 @@ async function saveCurrentAccountSettings(_module?: string, quiet = false) {
   }
   finally {
     accountSettingsSaving.value = false
-  }
-}
-
-async function saveAutoCodeRefreshSettings() {
-  if (!currentAccountId.value || autoCodeRefreshSaving.value)
-    return
-  autoCodeRefreshSaving.value = true
-  try {
-    const result = await settingStore.saveAutoCodeRefresh(String(currentAccountId.value), localAutoCodeRefresh.value)
-    if (!result.ok)
-      throw new Error(result.error || '保存失败')
-    showAlert('微信定时刷新重登设置已保存')
-  }
-  catch (error: any) {
-    showAlert(error.response?.data?.error || error.message || '刷新设置保存失败', 'danger')
-  }
-  finally {
-    autoCodeRefreshSaving.value = false
   }
 }
 
@@ -369,6 +365,7 @@ watch(currentAccountId, async () => {
     await loadStrategyData()
     syncLocalAutomationSettings()
     syncLocalOfflineSettings()
+    syncWxKickoutReloginConfig(settingStore.settings.wxKickoutRelogin)
   }
 })
 
@@ -384,6 +381,8 @@ onMounted(async () => {
     await loadStrategyData()
     syncLocalAutomationSettings()
     syncLocalOfflineSettings()
+    syncWxKickoutReloginConfig(settingStore.settings.wxKickoutRelogin)
+    void loadWxKickoutReloginStatus(true)
   }
   await scrollActiveTabIntoView()
 })
@@ -480,7 +479,7 @@ onMounted(async () => {
                 通知设置
               </h3>
               <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
-                配置账号离线后的通知渠道和消息内容。
+                配置账号离线后的通知渠道、消息内容与微信被踢自动连回策略。
               </p>
             </div>
             <BaseButton size="sm" :loading="offlineSaving" :disabled="offlineTesting" @click="handleSaveOffline">
@@ -497,6 +496,17 @@ onMounted(async () => {
             :show-save="false"
             @open-docs="openChannelDocs"
             @test="handleTestOffline"
+          />
+          <WxKickoutReloginCard
+            v-model:config="wxKickoutReloginConfig"
+            :current-account-name="currentAccountName"
+            :current-account-id="currentAccountId"
+            :saving="wxKickoutReloginSaving"
+            :refreshing="wxKickoutReloginRefreshing"
+            :status="wxKickoutReloginStatus"
+            :error="wxKickoutReloginError"
+            @save="saveWxKickoutRelogin"
+            @refresh="runWxKickoutRefreshNow"
           />
         </div>
 
@@ -542,17 +552,6 @@ onMounted(async () => {
             @random-mac="fillRandomDeviceMac"
             @random-device-id="fillRandomDeviceId"
             @random-imei="fillRandomImei"
-          />
-
-          <AutoCodeRefreshCard
-            v-model:config="localAutoCodeRefresh"
-            :current-account-name="currentAccountName"
-            :current-account-id="currentAccountId"
-            :loading="settingsLoading"
-            :saving="autoCodeRefreshSaving"
-            :refreshing="autoCodeRefreshing"
-            @save="saveAutoCodeRefreshSettings"
-            @refresh="runAutoCodeRefreshNow"
           />
 
           <AdminSystemPanel

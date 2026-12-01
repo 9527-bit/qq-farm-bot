@@ -140,12 +140,12 @@ function registerAdminAccountRoutes({
       for (const account of targetAccounts) {
         try {
           const result = await provider.refreshAccountCode(account.id);
-          const success = result && result.ok !== false;
+          const success = !!(result && result.ok !== false);
           results.push({
             accountId: account.id,
             name: account.name || account.nick || account.id,
             ok: success,
-            error: success ? "" : "刷新失败",
+            error: success ? "" : ((result && result.error) || "刷新失败"),
           });
         } catch (error) {
           results.push({
@@ -246,35 +246,40 @@ function registerAdminAccountRoutes({
         ? { ...body, id: resolvedId || String(body.id) }
         : body;
 
-      // 扫码凭证只允许由同一登录用户持有的短期会话写入账号。
+      // 扫码凭证只允许由同一登录用户持有的短期会话写入独立凭据存储（不落明文到 accounts.json）。
+      let pendingWxInfo = null;
       if (body.wxSessionId && body.wxid && currentUser) {
         const wxLoginAdapter = require("../services/wx-login-adapter");
-        const pending = wxLoginAdapter.peekPendingWxInfo(
+        pendingWxInfo = wxLoginAdapter.peekPendingWxInfo(
           body.wxSessionId,
           body.wxid,
           currentUser.username,
         );
-        if (!pending) {
+        if (!pendingWxInfo) {
           return res.status(400).json({ ok: false, error: "微信扫码会话无效或已过期，请重新扫码" });
         }
         Object.assign(nextAccount, {
-          loginBuffer: pending.loginBuffer,
-          refreshtoken: pending.refreshtoken,
-          accesstoken: pending.accesstoken,
-          avatar: pending.avatar || nextAccount.avatar || "",
+          loginBuffer: "",
+          refreshtoken: "",
+          accesstoken: "",
+          avatar: pendingWxInfo.avatar || nextAccount.avatar || "",
           wxDefaultsApplied: true,
         });
       }
 
       // wxid 换绑后旧账号凭据绝不能继续使用；只有新的扫码会话可以重新写入。
+      let clearOldWxCredential = false;
+      let existingCodeBeforeSave = "";
       if (isUpdate) {
         const existing = getAccountsForUser().find(
           (account) => String(account.id) === String(nextAccount.id),
         );
+        existingCodeBeforeSave = String((existing && existing.code) || "").trim();
         const wxidChanged = existing
           && Object.hasOwn(body, "wxid")
           && String(existing.wxid || "") !== String(body.wxid || "");
         if (wxidChanged && !body.wxSessionId) {
+          clearOldWxCredential = true;
           Object.assign(nextAccount, {
             loginBuffer: "",
             refreshtoken: "",
@@ -303,15 +308,25 @@ function registerAdminAccountRoutes({
 
       if (!isUpdate && currentUser) nextAccount.username = currentUser.username;
       const data = addOrUpdateAccount(nextAccount);
+      const savedAccountId = isUpdate
+        ? String(nextAccount.id)
+        : String((data.accounts.at(-1) || {}).id || "");
       const clientVersionUpdated = syncGatewayClientVersion(gateway, store, updateRuntimeConfig, nextAccount.platform);
-      if (body.wxSessionId && body.wxid && currentUser) {
+
+      if (clearOldWxCredential && savedAccountId && provider.onWxAccountDeleted) {
+        provider.onWxAccountDeleted(savedAccountId);
+      }
+      if (pendingWxInfo && savedAccountId && body.wxSessionId && body.wxid && currentUser) {
+        const { wxCredentialStore } = require("../services/wx-login/credential-store");
+        wxCredentialStore.set(savedAccountId, pendingWxInfo.credential);
+        if (typeof provider.onWxCredentialBound === "function") {
+          provider.onWxCredentialBound(savedAccountId);
+        }
         const wxLoginAdapter = require("../services/wx-login-adapter");
         wxLoginAdapter.consumePendingWxInfo(body.wxSessionId, body.wxid, currentUser.username);
       }
       if (provider.addAccountLog) {
-        const accountId = isUpdate
-          ? String(nextAccount.id)
-          : String((data.accounts.at(-1) || {}).id || "");
+        const accountId = savedAccountId;
         const name = nextAccount.name || "";
         provider.addAccountLog(
           isUpdate ? "update" : "add",
@@ -321,6 +336,10 @@ function registerAdminAccountRoutes({
         );
       }
 
+      const incomingCode = String(body.code || "").trim();
+      const hasFreshCode = isUpdate
+        ? (!!pendingWxInfo || (!!incomingCode && incomingCode !== existingCodeBeforeSave))
+        : (!!pendingWxInfo || !!incomingCode);
       let autoRefreshEnabled = false;
       let startQueued = false;
       if (!isUpdate) {
@@ -329,17 +348,19 @@ function registerAdminAccountRoutes({
           const isNativeWxScan = created.platform === "wx"
             && created.loginType === "wx_qr"
             && !!body.wxSessionId;
-          if (isNativeWxScan && typeof provider.saveAutoCodeRefresh === "function") {
-            await provider.saveAutoCodeRefresh(created.id, {
-              enabled: true,
-              intervalMinutes: 60,
-            });
+          if (isNativeWxScan) {
+            if (typeof provider.saveWxKickoutRelogin === "function") {
+              await provider.saveWxKickoutRelogin(created.id, { enabled: true });
+            } else if (typeof provider.saveAutoCodeRefresh === "function") {
+              await provider.saveAutoCodeRefresh(created.id, {
+                enabled: true,
+                intervalMinutes: 60,
+              });
+            }
             autoRefreshEnabled = true;
           }
-          // 启动微信账号会包含凭证续期和 MMTLS 换 Code，不能阻塞新增账号响应。
-          // 账号与刷新策略落盘后立即返回，启动任务在后台继续执行。
           startQueued = true;
-          Promise.resolve(provider.startAccount(created.id)).catch((error) => {
+          Promise.resolve(provider.startAccount(created.id, { freshCode: hasFreshCode })).catch((error) => {
             if (provider.addAccountLog) {
               provider.addAccountLog(
                 "start_failed",
@@ -353,8 +374,8 @@ function registerAdminAccountRoutes({
       } else if (!onlyRenaming && (wasRunning || startAfterSave)) {
         startQueued = true;
         const startOperation = wasRunning
-          ? provider.restartAccount(nextAccount.id)
-          : provider.startAccount(nextAccount.id);
+          ? provider.restartAccount(nextAccount.id, { freshCode: hasFreshCode })
+          : provider.startAccount(nextAccount.id, { freshCode: hasFreshCode });
         Promise.resolve(startOperation).catch((error) => {
           if (provider.addAccountLog) {
             provider.addAccountLog(
@@ -391,6 +412,9 @@ function registerAdminAccountRoutes({
       const accounts = provider.getAccounts();
       const account = findAccountByRef(accounts.accounts || [], req.params.id);
       provider.stopAccount(accountId);
+      if (typeof provider.onWxAccountDeleted === "function") {
+        provider.onWxAccountDeleted(accountId);
+      }
       const data = deleteAccount(accountId);
       if (provider.addAccountLog) {
         provider.addAccountLog(

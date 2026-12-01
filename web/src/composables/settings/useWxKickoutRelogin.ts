@@ -1,0 +1,225 @@
+import type { Ref } from 'vue'
+import { onUnmounted, ref, watch } from 'vue'
+import api from '@/api'
+
+export interface WxKickoutReloginConfig {
+  enabled: boolean
+  delayMinutes: number
+  dailyLimit: number
+  validUntil: string
+}
+
+export interface WxKickoutReloginStatus {
+  enabled: boolean
+  bound: boolean
+  blocked: boolean
+  credentialReady: boolean
+  pending: boolean
+  nextRunAt: number
+  attempts: number
+  failures: number
+  expiresAt: number
+  lastSuccessAt: number
+  delayMinutes: number
+  dailyLimit: number
+  validUntil: string
+  customDelayActive?: boolean
+}
+
+const DEFAULT_CONFIG: WxKickoutReloginConfig = {
+  enabled: true,
+  delayMinutes: 0,
+  dailyLimit: 5,
+  validUntil: '',
+}
+
+const DEFAULT_STATUS: WxKickoutReloginStatus = {
+  enabled: true,
+  bound: false,
+  blocked: false,
+  credentialReady: false,
+  pending: false,
+  nextRunAt: 0,
+  attempts: 0,
+  failures: 0,
+  expiresAt: 0,
+  lastSuccessAt: 0,
+  delayMinutes: 0,
+  dailyLimit: 5,
+  validUntil: '',
+}
+
+const STATUS_POLL_MS = 60_000
+
+interface Options {
+  currentAccountId: Ref<any>
+  showAlert: (message: string, type?: 'primary' | 'danger') => void
+}
+
+function clampInt(value: unknown, min: number, max: number, fallback: number) {
+  const parsed = Number(value)
+  return Number.isFinite(parsed)
+    ? Math.max(min, Math.min(max, Math.floor(parsed)))
+    : fallback
+}
+
+export function normalizeWxKickoutReloginConfig(raw: any): WxKickoutReloginConfig {
+  const source = raw && typeof raw === 'object' ? raw : {}
+  return {
+    enabled: typeof source.enabled === 'boolean' ? source.enabled : DEFAULT_CONFIG.enabled,
+    delayMinutes: clampInt(source.delayMinutes, 0, 4320, DEFAULT_CONFIG.delayMinutes),
+    dailyLimit: clampInt(source.dailyLimit, 0, 999, DEFAULT_CONFIG.dailyLimit),
+    validUntil: typeof source.validUntil === 'string' ? source.validUntil : '',
+  }
+}
+
+export function useWxKickoutRelogin(options: Options) {
+  const config = ref<WxKickoutReloginConfig>({ ...DEFAULT_CONFIG })
+  const status = ref<WxKickoutReloginStatus | null>(null)
+  const statusError = ref('')
+  const saving = ref(false)
+  const refreshing = ref(false)
+  let statusRequest: Promise<void> | null = null
+  let statusSeq = 0
+  let pollTimer: ReturnType<typeof setInterval> | null = null
+
+  function getAccountId() {
+    return String((options.currentAccountId.value as any) ?? '').trim()
+  }
+
+  function syncConfigFromSettings(raw: any) {
+    config.value = normalizeWxKickoutReloginConfig(raw)
+  }
+
+  async function loadStatus(force = false, syncConfig = false): Promise<void> {
+    const accountId = getAccountId()
+    if (!accountId) {
+      status.value = null
+      statusError.value = ''
+      return
+    }
+    if (!force && statusRequest)
+      return statusRequest
+    const seq = ++statusSeq
+    const request = (async () => {
+      try {
+        const { data } = await api.get('/api/settings/wx-reconnect/status', {
+          headers: { 'x-account-id': accountId },
+        })
+        if (seq !== statusSeq)
+          return
+        if (data?.ok) {
+          const merged = { ...DEFAULT_STATUS, ...(data.data || {}) }
+          status.value = merged
+          statusError.value = ''
+          if (syncConfig) {
+            config.value = normalizeWxKickoutReloginConfig(merged)
+          }
+        }
+      }
+      catch (error: any) {
+        if (seq !== statusSeq)
+          return
+        status.value = null
+        statusError.value = error?.response?.data?.error || error?.message || '读取自动连回状态失败'
+      }
+      finally {
+        if (seq === statusSeq)
+          statusRequest = null
+      }
+    })()
+    statusRequest = request
+    return request
+  }
+
+  async function save() {
+    const accountId = getAccountId()
+    if (!accountId || saving.value)
+      return
+    saving.value = true
+    try {
+      const payload = normalizeWxKickoutReloginConfig(config.value)
+      const { data } = await api.post('/api/settings/wx-reconnect', payload, {
+        headers: { 'x-account-id': accountId },
+      })
+      if (!data?.ok)
+        throw new Error(data?.error || '保存失败')
+      config.value = normalizeWxKickoutReloginConfig(data.data?.wxKickoutRelogin || payload)
+      if (data.data?.status) {
+        status.value = { ...DEFAULT_STATUS, ...data.data.status }
+        statusError.value = ''
+      }
+      else {
+        await loadStatus(true)
+      }
+      options.showAlert('微信被踢自动连回设置已保存')
+    }
+    catch (error: any) {
+      options.showAlert(error?.response?.data?.error || error?.message || '保存微信自动连回设置失败', 'danger')
+    }
+    finally {
+      saving.value = false
+    }
+  }
+
+  async function runRefreshNow() {
+    const accountId = getAccountId()
+    if (!accountId || refreshing.value)
+      return
+    refreshing.value = true
+    try {
+      const { data } = await api.post('/api/settings/auto-code-refresh/run', {}, {
+        headers: { 'x-account-id': accountId },
+      })
+      if (!data?.ok)
+        throw new Error(data?.error || '刷新失败')
+      await loadStatus(true)
+      options.showAlert('已换取新 Code 并重新连接账号', 'primary')
+    }
+    catch (error: any) {
+      options.showAlert(error?.response?.data?.error || error?.message || '换码重连失败', 'danger')
+    }
+    finally {
+      refreshing.value = false
+    }
+  }
+
+  watch(options.currentAccountId, () => {
+    status.value = null
+    statusError.value = ''
+    void loadStatus(true, true)
+  })
+
+  const canPoll = typeof document !== 'undefined'
+  function onVisibilityChange() {
+    if (!document.hidden && getAccountId())
+      void loadStatus(true)
+  }
+
+  if (canPoll) {
+    pollTimer = setInterval(() => {
+      if (!document.hidden && getAccountId())
+        void loadStatus()
+    }, STATUS_POLL_MS)
+    document.addEventListener('visibilitychange', onVisibilityChange)
+  }
+
+  onUnmounted(() => {
+    if (pollTimer)
+      clearInterval(pollTimer)
+    if (canPoll)
+      document.removeEventListener('visibilitychange', onVisibilityChange)
+  })
+
+  return {
+    wxKickoutReloginConfig: config,
+    wxKickoutReloginStatus: status,
+    wxKickoutReloginError: statusError,
+    wxKickoutReloginSaving: saving,
+    wxKickoutReloginRefreshing: refreshing,
+    syncWxKickoutReloginConfig: syncConfigFromSettings,
+    loadWxKickoutReloginStatus: loadStatus,
+    saveWxKickoutRelogin: save,
+    runWxKickoutRefreshNow: runRefreshNow,
+  }
+}

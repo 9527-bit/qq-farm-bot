@@ -26,10 +26,23 @@ function createWorkerManager(deps) {
         deleteAccount,
         scheduleAutoRelogin,
         refreshAccountCode,
+        onTerminalEvent,
         updateSystemClientVersion,
         onStatusSync,
         onWorkerLog
     } = deps;
+
+    function notifyTerminalRecovery(accountId, kind, payload) {
+        if (typeof onTerminalEvent !== 'function') return false;
+        try {
+            return !!onTerminalEvent(accountId, kind, payload);
+        } catch (err) {
+            log('错误', `账号 ${accountId} 自动连回排程失败: ${(err && err.message) || err}`, {
+                accountId: String(accountId)
+            });
+            return false;
+        }
+    }
 
     const scheduler = createScheduler('worker_manager');
     const resourceMonitor = createResourceMonitor();
@@ -260,6 +273,7 @@ function createWorkerManager(deps) {
             uin: account.uin || account.qq || '',
             avatar: account.avatar || account.avatarUrl || '',
             stopping: false,
+            terminalHandled: false,
             disconnectedSince: 0,
             offlineReminderTriggered: false,
             autoDeleteTriggered: false,
@@ -337,7 +351,7 @@ function createWorkerManager(deps) {
      */
     function stopWorker(accountId) {
         const wrk = workers[accountId];
-        if (!wrk) return;
+        if (!wrk || wrk.stopping) return;
 
         const targetProc = wrk.process;
         wrk.stopping = true;
@@ -534,11 +548,17 @@ function createWorkerManager(deps) {
 
             // Code 400 = 登录失效
             if (code === 400) {
+                if (wrk.terminalHandled) return;
+                wrk.terminalHandled = true;
                 notifyAbnormalOffline(accountId, wrk, `ws_400:${message || '登录失效'}`,
                     'offline_reminder', `账号 ${wrk.name} 登录失效，已发送下线提醒`);
                 addAccountLog('ws_400', `账号 ${  wrk.name  } 登录失效，请更新 Code`,
                     accountId, wrk.name);
-                if (typeof refreshAccountCode === 'function' && !credentialRefreshes.has(accountId)) {
+                if (typeof onTerminalEvent === 'function') {
+                    // 排程自动连回前先停止当前 Worker，避免到点被 isAccountRunning 跳过。
+                    stopWorker(accountId);
+                    notifyTerminalRecovery(accountId, 'ws_400', { code, message });
+                } else if (typeof refreshAccountCode === 'function' && !credentialRefreshes.has(accountId)) {
                     const task = Promise.resolve(refreshAccountCode(accountId, 'ws_400'))
                         .then(ok => {
                             if (!ok && typeof scheduleAutoRelogin === 'function') {
@@ -553,6 +573,8 @@ function createWorkerManager(deps) {
             wrk.lastPongAt = Date.now();
         } else if (msg.type === 'account_kicked') {
             // 被踢下线
+            if (wrk.terminalHandled) return;
+            wrk.terminalHandled = true;
             const reason = msg.reason || '未知';
             log('系统', `账号 ${  wrk.name  } 被踢下线，已自动停止账号`, {
                 accountId: String(accountId),
@@ -565,10 +587,14 @@ function createWorkerManager(deps) {
                 accountId, wrk.name, { reason });
 
             stopWorker(accountId);
-            if (typeof scheduleAutoRelogin === 'function') {
+            if (typeof onTerminalEvent === 'function') {
+                notifyTerminalRecovery(accountId, 'kickout', { reason });
+            } else if (typeof scheduleAutoRelogin === 'function') {
                 scheduleAutoRelogin(accountId, `kickout:${reason}`);
             }
         } else if (msg.type === 'ws_reconnect_failed') {
+            if (wrk.terminalHandled) return;
+            wrk.terminalHandled = true;
             const reason = msg.reason || '未知';
             log('系统', `账号 ${  wrk.name  } 连接多次重试失败，已自动停止账号`, {
                 accountId: String(accountId),
@@ -581,7 +607,10 @@ function createWorkerManager(deps) {
                 accountId, wrk.name, { reason });
 
             stopWorker(accountId);
-            if (typeof scheduleAutoRelogin === 'function') {
+            if (typeof onTerminalEvent === 'function') {
+                // 普通网络重连失败保持既有停止策略，不按被踢抢登。
+                notifyTerminalRecovery(accountId, 'disconnect', { reason });
+            } else if (typeof scheduleAutoRelogin === 'function') {
                 scheduleAutoRelogin(accountId, `ws_reconnect_failed:${reason}`);
             }
         } else if (msg.type === 'client_version_update') {

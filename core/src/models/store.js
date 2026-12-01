@@ -6,6 +6,8 @@ const path = require('node:path');
 const { getDataFile, ensureDataDir } = require('../config/runtime-paths');
 const { readTextFile, readJsonFile, writeJsonFileAtomic } = require('../services/json-db');
 const { compareBagSeedGameOrder } = require('../utils/bag-seed-order');
+const { DEFAULT_WX_KICKOUT_RELOGIN, normalizeWxKickoutRelogin } = require('../services/wx-login/reconnect-config');
+const { wxCredentialStore } = require('../services/wx-login/credential-store');
 
 // ==================== 文件路径 ====================
 
@@ -486,6 +488,7 @@ const DEFAULT_ACCOUNT_CONFIG = {
         enabled: false,
         intervalMinutes: 60
     },
+    wxKickoutRelogin: { ...DEFAULT_WX_KICKOUT_RELOGIN },
     plantingStrategy: 'max_exp',
     prioritize2x2Crops: false,
     prioritizeGrowthTasks: false,
@@ -723,6 +726,11 @@ function cloneAccountConfig(config = DEFAULT_ACCOUNT_CONFIG) {
             enabled: config.autoCodeRefresh && config.autoCodeRefresh.enabled === true,
             intervalMinutes: Math.max(1, Math.min(1440, Number(config.autoCodeRefresh && config.autoCodeRefresh.intervalMinutes) || 60))
         },
+        wxKickoutRelogin: normalizeWxKickoutRelogin(
+            config.wxKickoutRelogin && typeof config.wxKickoutRelogin === 'object'
+                ? config.wxKickoutRelogin
+                : DEFAULT_WX_KICKOUT_RELOGIN
+        ),
         intervals: { ...config.intervals || DEFAULT_ACCOUNT_CONFIG.intervals },
         friendQuietHours: { ...config.friendQuietHours || DEFAULT_ACCOUNT_CONFIG.friendQuietHours },
         knownFriendGids,
@@ -844,12 +852,20 @@ function normalizeAccountConfig(raw, fallbackConfig = accountFallbackConfig) {
     }
     disableHiddenActivityAutomation(cfg.automation);
 
-    // 自动刷新 Code
+    // 自动刷新 Code（兼容旧字段）与微信被踢自动连回
     if (input.autoCodeRefresh && typeof input.autoCodeRefresh === 'object') {
         cfg.autoCodeRefresh = {
             enabled: input.autoCodeRefresh.enabled === true,
             intervalMinutes: Math.max(1, Math.min(1440, Number(input.autoCodeRefresh.intervalMinutes) || 60))
         };
+    }
+    if (input.wxKickoutRelogin && typeof input.wxKickoutRelogin === 'object') {
+        cfg.wxKickoutRelogin = normalizeWxKickoutRelogin(input.wxKickoutRelogin);
+    } else if (input.autoCodeRefresh && typeof input.autoCodeRefresh === 'object') {
+        cfg.wxKickoutRelogin = normalizeWxKickoutRelogin({
+            ...DEFAULT_WX_KICKOUT_RELOGIN,
+            enabled: input.autoCodeRefresh.enabled === true
+        });
     }
 
     if (input.capitalMode && typeof input.capitalMode === 'object') {
@@ -1318,6 +1334,7 @@ function getConfigSnapshot(accountId) {
     return {
         automation: auto,
         autoCodeRefresh: { ...cfg.autoCodeRefresh },
+        wxKickoutRelogin: normalizeWxKickoutRelogin(cfg.wxKickoutRelogin),
         plantingStrategy: cfg.plantingStrategy,
         prioritize2x2Crops: cfg.prioritize2x2Crops === true,
         prioritizeGrowthTasks: cfg.prioritizeGrowthTasks === true || cfg.plantingStrategy === 'task_priority',
@@ -1386,6 +1403,22 @@ function applyConfigSnapshot(patch = {}, opts = {}) {
         cfg.autoCodeRefresh = {
             enabled: patch.autoCodeRefresh.enabled === true,
             intervalMinutes: Math.max(1, Math.min(1440, Number(patch.autoCodeRefresh.intervalMinutes) || 60))
+        };
+        if (!patch.wxKickoutRelogin) {
+            cfg.wxKickoutRelogin = normalizeWxKickoutRelogin({
+                ...(cfg.wxKickoutRelogin || DEFAULT_WX_KICKOUT_RELOGIN),
+                enabled: cfg.autoCodeRefresh.enabled
+            });
+        }
+    }
+    if (patch.wxKickoutRelogin && typeof patch.wxKickoutRelogin === 'object') {
+        cfg.wxKickoutRelogin = normalizeWxKickoutRelogin({
+            ...(cfg.wxKickoutRelogin || DEFAULT_WX_KICKOUT_RELOGIN),
+            ...patch.wxKickoutRelogin
+        });
+        cfg.autoCodeRefresh = {
+            ...(cfg.autoCodeRefresh || DEFAULT_ACCOUNT_CONFIG.autoCodeRefresh),
+            enabled: cfg.wxKickoutRelogin.enabled
         };
     }
 
@@ -1504,6 +1537,18 @@ function setAutoCodeRefresh(accountId, config) {
         }
     }, { accountId });
     return result.autoCodeRefresh;
+}
+
+function getWxKickoutRelogin(accountId) {
+    return normalizeWxKickoutRelogin(getAccountConfigSnapshot(accountId).wxKickoutRelogin);
+}
+
+function setWxKickoutRelogin(accountId, config) {
+    const data = config && typeof config === 'object' ? config : {};
+    const result = applyConfigSnapshot({
+        wxKickoutRelogin: data
+    }, { accountId });
+    return result.wxKickoutRelogin;
 }
 
 function getCapitalMode(accountId) {
@@ -1720,7 +1765,15 @@ function getAccounts() {
 
 function normalizeAccountsData(data) {
     const input = data && typeof data === 'object' ? data : {};
-    const accounts = Array.isArray(input.accounts) ? input.accounts : [];
+    const accounts = (Array.isArray(input.accounts) ? input.accounts : []).map(acc => {
+        if (!acc || typeof acc !== 'object') return acc;
+        return {
+            ...acc,
+            // 旧账号无此字段时默认为 false，避免升级后突然拉起此前手动停用的账号；
+            // 手动启动或自动连回成功后写入 true。
+            autoStart: typeof acc.autoStart === 'boolean' ? acc.autoStart : false,
+        };
+    });
     const maxId = accounts.reduce((max, acc) =>
         Math.max(max, Number.parseInt(acc && acc.id, 10) || 0), 0);
 
@@ -1775,6 +1828,7 @@ function addOrUpdateAccount(account) {
             openId: nextOpenId ? String(nextOpenId) : '',
             avatar: nextAvatar || '',
             username: account.username || '',
+            autoStart: typeof account.autoStart === 'boolean' ? account.autoStart : false,
             createdAt: Date.now(),
             updatedAt: Date.now()
         });
@@ -1800,6 +1854,7 @@ function deleteAccount(accountId) {
     saveAccounts(data);
     removeAccountConfig(accountId);
     deleteAccountCaches(accountId);
+    try { wxCredentialStore.delete(accountId); } catch {}
     return data;
 }
 
@@ -1832,6 +1887,7 @@ function deleteAccountsByUser(username) {
     deletedIds.forEach(id => {
         removeAccountConfig(id);
         deleteAccountCaches(id);
+        try { wxCredentialStore.delete(id); } catch {}
     });
     return { deletedCount: deletedIds.length, deletedIds };
 }
@@ -2195,6 +2251,9 @@ module.exports = {
     setAutomation,
     getAutoCodeRefresh,
     setAutoCodeRefresh,
+    getWxKickoutRelogin,
+    setWxKickoutRelogin,
+    DEFAULT_WX_KICKOUT_RELOGIN,
     getCapitalMode,
     setCapitalMode,
     isAutomationOn,

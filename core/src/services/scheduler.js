@@ -151,7 +151,7 @@ function createScheduler(namespace = 'default') {
           const ambientClass = classForSchedulerNamespace(ns);
           const execute = () => (timers.get(key) === record ? callback() : undefined);
           const run = () => (ambientClass ? runWithRequestClass(ambientClass, execute) : execute());
-          return /^(network|ace-|worker_manager|admin|security)/.test(ns) || ['status_sync', 'kickout_stop', 'ws_error_cleanup'].includes(key) ? run() : runExclusiveAutomationTask(`${ns}:${key}`, run);
+          return /^(network|ace-|worker_manager|admin|security|wx_kickout_recovery)/.test(ns) || ['status_sync', 'kickout_stop', 'ws_error_cleanup'].includes(key) ? run() : runExclusiveAutomationTask(`${ns}:${key}`, run);
         }));
       } catch (err) {
         schedulerLogger.warn(`[${ns}] timeout 任务执行失败: ${key}`, {
@@ -213,7 +213,7 @@ function createScheduler(namespace = 'default') {
           const ambientClass = classForSchedulerNamespace(ns);
           const execute = () => (timers.get(key) === record ? callback() : undefined);
           const run = () => (ambientClass ? runWithRequestClass(ambientClass, execute) : execute());
-          return /^(network|ace-|worker_manager|admin|security)/.test(ns) || ['status_sync', 'kickout_stop', 'ws_error_cleanup'].includes(key) ? run() : runExclusiveAutomationTask(`${ns}:${key}`, run);
+          return /^(network|ace-|worker_manager|admin|security|wx_kickout_recovery)/.test(ns) || ['status_sync', 'kickout_stop', 'ws_error_cleanup'].includes(key) ? run() : runExclusiveAutomationTask(`${ns}:${key}`, run);
         }));
       } catch (err) {
         schedulerLogger.warn(`[${ns}] interval 任务执行失败: ${key}`, {

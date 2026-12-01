@@ -14,6 +14,7 @@ function createDataProvider(deps) {
         globalLogs,
         accountLogs,
         store,
+        credentialStore,
         getAccounts,
         callWorkerApi,
         buildDefaultStatus,
@@ -26,8 +27,37 @@ function createDataProvider(deps) {
         restartWorker,
         getResourceStatus,
         scheduleAutoCodeRefresh,
-        refreshAccountCode
+        refreshAccountCode,
+        refreshAccountCodeNow,
+        onManualStart,
+        onManualStop,
+        onAccountDeleted,
+        onWxCredentialBound,
+        onWxReloginConfigChanged,
+        getWxRecoveryStatus,
+        prepareAccountForStart
     } = deps;
+
+    // 防止手动启停/重启期间并发异步换码发生竞态（如已点击停止但旧启动请求随后完成）。
+    const startIntents = new Map();
+
+    function nextIntent(accountId) {
+        const key = String(accountId || '').trim();
+        const next = (startIntents.get(key) || 0) + 1;
+        startIntents.set(key, next);
+        return next;
+    }
+
+    function isCurrentIntent(accountId, intent) {
+        return startIntents.get(String(accountId || '').trim()) === intent;
+    }
+
+    async function prepareForStart(account, targetId, freshCode, failMessage) {
+        if (typeof prepareAccountForStart !== 'function') return account;
+        const prepared = await prepareAccountForStart(targetId, { freshCode: freshCode === true });
+        if (!prepared) throw new Error(failMessage);
+        return prepared;
+    }
 
     /** 获取账号列表 */
     function getAllAccountList() {
@@ -319,6 +349,7 @@ function createDataProvider(deps) {
                 intervals: s.intervals,
                 friendQuietHours: s.friendQuietHours,
                 autoCodeRefresh: s.autoCodeRefresh,
+                wxKickoutRelogin: s.wxKickoutRelogin,
                 fertilizerBuyOrganicCount: s.fertilizerBuyOrganicCount,
                 fertilizerBuyOrganicThresholdHours: s.fertilizerBuyOrganicThresholdHours,
                 fertilizerBuyNormalCount: s.fertilizerBuyNormalCount,
@@ -334,8 +365,9 @@ function createDataProvider(deps) {
             store.applyConfigSnapshot(patch, { accountId: id });
             const rev = nextConfigRevision();
             broadcastConfigToWorkers(id);
-            if (s.autoCodeRefresh && typeof scheduleAutoCodeRefresh === 'function') {
-                scheduleAutoCodeRefresh(id);
+            if (s.autoCodeRefresh || s.wxKickoutRelogin) {
+                if (typeof onWxReloginConfigChanged === 'function') onWxReloginConfigChanged(id);
+                else if (typeof scheduleAutoCodeRefresh === 'function') scheduleAutoCodeRefresh(id);
             }
             return {
                 strategy: store.getPlantingStrategy(id),
@@ -344,6 +376,7 @@ function createDataProvider(deps) {
                 intervals: store.getIntervals(id),
                 friendQuietHours: store.getFriendQuietHours(id),
                 autoCodeRefresh: store.getAutoCodeRefresh(id),
+                wxKickoutRelogin: typeof store.getWxKickoutRelogin === 'function' ? store.getWxKickoutRelogin(id) : null,
                 fertilizerBuyOrganicCount: store.getFertilizerBuyOrganicCount(id),
                 fertilizerBuyOrganicThresholdHours: store.getFertilizerBuyOrganicThresholdHours(id),
                 fertilizerBuyNormalCount: store.getFertilizerBuyNormalCount(id),
@@ -370,13 +403,48 @@ function createDataProvider(deps) {
             const id = resolveAccountId(ref);
             if (!id) throw new Error('Missing x-account-id');
             const data = store.setAutoCodeRefresh(id, config || {});
-            if (typeof scheduleAutoCodeRefresh === 'function') scheduleAutoCodeRefresh(id);
-            return { autoCodeRefresh: data };
+            if (typeof onWxReloginConfigChanged === 'function') onWxReloginConfigChanged(id);
+            else if (typeof scheduleAutoCodeRefresh === 'function') scheduleAutoCodeRefresh(id);
+            return {
+                autoCodeRefresh: data,
+                wxKickoutRelogin: typeof store.getWxKickoutRelogin === 'function' ? store.getWxKickoutRelogin(id) : null,
+                status: typeof getWxRecoveryStatus === 'function' ? getWxRecoveryStatus(id) : null,
+            };
+        },
+
+        saveWxKickoutRelogin: async (ref, config) => {
+            const id = resolveAccountId(ref);
+            if (!id) throw new Error('Missing x-account-id');
+            if (typeof store.setWxKickoutRelogin !== 'function') {
+                throw new Error('微信被踢自动连回配置不可用');
+            }
+            const wxKickoutRelogin = store.setWxKickoutRelogin(id, config || {});
+            if (typeof onWxReloginConfigChanged === 'function') onWxReloginConfigChanged(id);
+            const status = typeof getWxRecoveryStatus === 'function' ? getWxRecoveryStatus(id) : null;
+            return { wxKickoutRelogin, status };
+        },
+
+        getWxRecoveryStatus: (ref) => {
+            const id = resolveAccountId(ref);
+            if (!id || typeof getWxRecoveryStatus !== 'function') return null;
+            return getWxRecoveryStatus(id);
+        },
+
+        onWxCredentialBound: (accountId) => {
+            if (typeof onWxCredentialBound === 'function') return onWxCredentialBound(accountId);
+            return null;
+        },
+
+        onWxAccountDeleted: (accountId) => {
+            if (typeof onAccountDeleted === 'function') onAccountDeleted(accountId);
         },
 
         refreshAccountCode: async (ref) => {
             const id = resolveAccountId(ref);
             if (!id) throw new Error('Missing x-account-id');
+            if (typeof refreshAccountCodeNow === 'function') {
+                return refreshAccountCodeNow(id, 'manual');
+            }
             if (typeof refreshAccountCode !== 'function') throw new Error('自动刷新服务不可用');
             const ok = await refreshAccountCode(id, 'manual');
             return { ok };
@@ -405,8 +473,12 @@ function createDataProvider(deps) {
             const data = getAccounts();
             data.accounts.forEach(acc => {
                 const worker = workers[acc.id];
+                const credStatus = credentialStore && typeof credentialStore.describe === 'function'
+                    ? credentialStore.describe(acc.id)
+                    : null;
                 acc.running = !!worker;
-                acc.hasWxCredential = !!acc.loginBuffer;
+                acc.hasWxCredential = !!(credStatus ? (credStatus.bound && credStatus.credentialReady && !credStatus.blocked) : acc.loginBuffer);
+                acc.wxCredentialBlocked = !!(credStatus && credStatus.blocked);
                 delete acc.loginBuffer;
                 delete acc.refreshtoken;
                 delete acc.accesstoken;
@@ -417,16 +489,25 @@ function createDataProvider(deps) {
             return data;
         },
 
-        startAccount: async (ref) => {
+        startAccount: async (ref, startOptions = {}) => {
             const id = resolveAccountId(ref);
             const account = findAccount(id || ref);
             if (!account) return false;
-            if (typeof scheduleAutoCodeRefresh === 'function') scheduleAutoCodeRefresh(account.id);
-            if (account.platform === 'wx' && account.loginBuffer && typeof refreshAccountCode === 'function') {
-                const refreshed = await refreshAccountCode(account.id, 'manual_start');
-                if (refreshed) return true;
+            const targetId = id || String(account.id || '');
+            const intent = nextIntent(targetId);
+            // 先完成启动前换码再写 autoStart 或取消自动连回：换码失败绝不重放旧 Code。
+            const prepared = await prepareForStart(
+                account,
+                targetId,
+                startOptions && startOptions.freshCode === true,
+                '微信账号启动前自动换 Code 失败，请检查网络或重新扫码一次',
+            );
+            if (!isCurrentIntent(targetId, intent) || workers[targetId]) return true;
+            if (typeof onManualStart === 'function') onManualStart(targetId);
+            const started = startWorker(prepared);
+            if (started !== false && typeof store.addOrUpdateAccount === 'function') {
+                store.addOrUpdateAccount({ id: targetId, autoStart: true });
             }
-            startWorker(account);
             return true;
         },
 
@@ -434,15 +515,34 @@ function createDataProvider(deps) {
             const id = resolveAccountId(ref);
             const account = findAccount(id || ref);
             if (!account) return false;
-            if (id) stopWorker(id);
+            const targetId = id || String(account.id || '');
+            nextIntent(targetId);
+            if (typeof store.addOrUpdateAccount === 'function') {
+                store.addOrUpdateAccount({ id: targetId, autoStart: false });
+            }
+            if (typeof onManualStop === 'function') onManualStop(targetId);
+            if (targetId) stopWorker(targetId);
             return true;
         },
 
-        restartAccount: (ref) => {
+        restartAccount: async (ref, restartOptions = {}) => {
             const id = resolveAccountId(ref);
             const account = findAccount(id || ref);
             if (!account) return false;
-            restartWorker(account);
+            const targetId = id || String(account.id || '');
+            const intent = nextIntent(targetId);
+            const prepared = await prepareForStart(
+                account,
+                targetId,
+                restartOptions && restartOptions.freshCode === true,
+                '微信账号重启前自动换 Code 失败，请检查网络或重新扫码一次',
+            );
+            if (!isCurrentIntent(targetId, intent)) return true;
+            if (typeof onManualStart === 'function') onManualStart(targetId);
+            restartWorker(prepared);
+            if (typeof store.addOrUpdateAccount === 'function') {
+                store.addOrUpdateAccount({ id: targetId, autoStart: true });
+            }
             return true;
         },
 

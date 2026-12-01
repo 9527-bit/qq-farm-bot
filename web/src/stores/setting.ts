@@ -135,6 +135,13 @@ export interface AutoCodeRefreshConfig {
   intervalMinutes: number
 }
 
+export interface WxKickoutReloginConfig {
+  enabled: boolean
+  delayMinutes: number
+  dailyLimit: number
+  validUntil: string
+}
+
 export interface SettingsState {
   plantingStrategy: string
   prioritize2x2Crops: boolean
@@ -147,6 +154,7 @@ export interface SettingsState {
   friendQuietHours: FriendQuietHoursConfig
   automation: AutomationConfig
   autoCodeRefresh: AutoCodeRefreshConfig
+  wxKickoutRelogin: WxKickoutReloginConfig
   ui: UIConfig
   offlineReminder: OfflineConfig
   fertilizerBuyOrganicCount: number
@@ -184,6 +192,15 @@ function createDefaultAutoCodeRefresh(): AutoCodeRefreshConfig {
   }
 }
 
+function createDefaultWxKickoutRelogin(): WxKickoutReloginConfig {
+  return {
+    enabled: true,
+    delayMinutes: 0,
+    dailyLimit: 5,
+    validUntil: '',
+  }
+}
+
 function normalizeOfflineReminder(input: Partial<OfflineConfig> | null | undefined): OfflineConfig {
   return {
     ...createDefaultOfflineReminder(),
@@ -204,6 +221,7 @@ export const useSettingStore = defineStore('setting', () => {
     friendQuietHours: { enabled: false, start: '23:00', end: '07:00' },
     automation: {},
     autoCodeRefresh: createDefaultAutoCodeRefresh(),
+    wxKickoutRelogin: createDefaultWxKickoutRelogin(),
     ui: {},
     offlineReminder: createDefaultOfflineReminder(),
     fertilizerBuyOrganicCount: 10,
@@ -236,6 +254,7 @@ export const useSettingStore = defineStore('setting', () => {
       friendQuietHours: { enabled: false, start: '23:00', end: '07:00' },
       automation: {},
       autoCodeRefresh: createDefaultAutoCodeRefresh(),
+      wxKickoutRelogin: createDefaultWxKickoutRelogin(),
       ui: {},
       offlineReminder: createDefaultOfflineReminder(),
       fertilizerBuyOrganicCount: 10,
@@ -273,6 +292,10 @@ export const useSettingStore = defineStore('setting', () => {
           ...createDefaultAutoCodeRefresh(),
           ...(d.autoCodeRefresh || {}),
         }
+        settings.value.wxKickoutRelogin = {
+          ...createDefaultWxKickoutRelogin(),
+          ...(d.wxKickoutRelogin || {}),
+        }
         settings.value.ui = d.ui || {}
         settings.value.autoAcceptFriendMinLevel = d.autoAcceptFriendMinLevel ?? 0
         settings.value.offlineReminder = normalizeOfflineReminder(d.offlineReminder)
@@ -308,6 +331,7 @@ export const useSettingStore = defineStore('setting', () => {
         bagSeedFallbackStrategy: newSettings.bagSeedFallbackStrategy ?? 'level',
         autoAcceptFriendMinLevel: newSettings.autoAcceptFriendMinLevel ?? 0,
         autoCodeRefresh: newSettings.autoCodeRefresh,
+        wxKickoutRelogin: newSettings.wxKickoutRelogin,
         intervals: newSettings.intervals,
         friendQuietHours: newSettings.friendQuietHours,
         fertilizerBuyOrganicCount: newSettings.fertilizerBuyOrganicCount ?? 10,

@@ -96,6 +96,10 @@ function buildSettingsPayload(store, accountId, currentUser) {
       accountId && typeof store.getAutoCodeRefresh === "function"
         ? store.getAutoCodeRefresh(accountId)
         : { enabled: false, intervalMinutes: 60 },
+    wxKickoutRelogin:
+      accountId && typeof store.getWxKickoutRelogin === "function"
+        ? store.getWxKickoutRelogin(accountId)
+        : { enabled: true, delayMinutes: 0, dailyLimit: 5, validUntil: "" },
     fertilizerBuyOrganicCount:
       accountId && typeof store.getFertilizerBuyOrganicCount === "function"
         ? store.getFertilizerBuyOrganicCount(accountId)
@@ -273,6 +277,38 @@ function registerAdminSettingsRoutes({
     }
   });
 
+  app.get("/api/settings/wx-reconnect/status", (req, res) => {
+    const accountId = requireAccountAccess(req, res, {
+      getAccountIdFromRequest,
+      canAccessAccount,
+    });
+    if (!accountId) return;
+
+    try {
+      const data = provider && typeof provider.getWxRecoveryStatus === "function"
+        ? provider.getWxRecoveryStatus(accountId)
+        : null;
+      res.json({ ok: true, data: data || {} });
+    } catch (error) {
+      res.status(500).json({ ok: false, error: error.message });
+    }
+  });
+
+  app.post("/api/settings/wx-reconnect", async (req, res) => {
+    const accountId = requireAccountAccess(req, res, {
+      getAccountIdFromRequest,
+      canAccessAccount,
+    });
+    if (!accountId) return;
+
+    try {
+      const data = await provider.saveWxKickoutRelogin(accountId, req.body || {});
+      res.json({ ok: true, data: data || {} });
+    } catch (error) {
+      res.status(500).json({ ok: false, error: error.message });
+    }
+  });
+
   app.post("/api/settings/auto-code-refresh", async (req, res) => {
     const accountId = requireAccountAccess(req, res, {
       getAccountIdFromRequest,
@@ -297,6 +333,9 @@ function registerAdminSettingsRoutes({
 
     try {
       const data = await provider.refreshAccountCode(accountId);
+      if (data && data.ok === false) {
+        return res.status(400).json({ ok: false, error: data.error || "刷新失败", data });
+      }
       res.json({ ok: true, data: data || {} });
     } catch (error) {
       res.status(500).json({ ok: false, error: error.message });
