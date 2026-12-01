@@ -40,6 +40,8 @@ const staticItemInfoMap = new Map([
     [5006, { id: 5006, name: '乌云使坏瓶' }],
     [2159, { id: 2159, name: '雨落成诗头像框' }],
     [100003, { id: 100003, name: '化肥礼包' }],
+    [204013, { id: 204013, name: '七彩花弦' }],
+    [101627, { id: 101627, name: '福气金豆礼包' }],
 ]);
 const staticItemImageMap = new Map([
     [210041, '/activity/milk-tea/icon_wuding05.png'],
@@ -120,6 +122,7 @@ function loadConfigs() {
             seedToPlant.clear();
             fruitToPlant.clear();
             for (const plant of plantConfig) {
+                plant.size = Math.max(1, Number(plant.size) || 1);
                 plantMap.set(plant.id, plant);
                 if (plant.seed_id) seedToPlant.set(plant.seed_id, plant);
                 if (plant.fruit && plant.fruit.id) fruitToPlant.set(plant.fruit.id, plant);
@@ -136,7 +139,14 @@ function loadConfigs() {
                 if (isInvalidPlant(entry)) continue;
                 const plantId = Number(entry.id);
                 const seedId = Number(entry.seed_id) || 0;
-                if (plantMap.has(plantId) || (seedId > 0 && seedToPlant.has(seedId))) continue;
+                const existing = plantMap.get(plantId) || (seedId > 0 ? seedToPlant.get(seedId) : null);
+                if (existing) {
+                    if (!existing.asset_name && entry.asset_name) existing.asset_name = entry.asset_name;
+                    if (!existing.planting_priority && Number(entry.planting_priority) > 0) {
+                        existing.planting_priority = Number(entry.planting_priority);
+                    }
+                    continue;
+                }
                 const plant = {
                     ...entry,
                     id: plantId,
@@ -172,6 +182,10 @@ function loadConfigs() {
             itemInfoMap.clear();
             seedItemMap.clear();
             for (const item of itemInfoConfig) {
+                if (item && 'trait_id ' in item && !('trait_id' in item)) {
+                    item.trait_id = item['trait_id '];
+                    delete item['trait_id '];
+                }
                 const itemId = Number(item && item.id) || 0;
                 if (itemId <= 0 || isInvalidSeedId(itemId)) continue;
                 itemInfoMap.set(itemId, item);
@@ -275,6 +289,19 @@ function loadConfigs() {
                     const assetName = assetMatch[1];
                     if (assetName && !seedAssetImageMap.has(assetName)) {
                         seedAssetImageMap.set(assetName, imageUrl);
+                    }
+                }
+            }
+            const nestedSeedImagesPath = path.join(seedImagesPath, 'seed_images');
+            if (fs.existsSync(nestedSeedImagesPath)) {
+                const nestedFiles = fs.readdirSync(nestedSeedImagesPath);
+                for (const nestedFile of nestedFiles) {
+                    const nestedName = String(nestedFile || '');
+                    const nestedMatch = nestedName.match(/^([1-9]\d*)\.(?:png|jpg|jpeg|webp|gif)$/i);
+                    if (!nestedMatch) continue;
+                    const itemId3 = Number(nestedMatch[1]) || 0;
+                    if (itemId3 > 0 && !seedImageMap.has(itemId3)) {
+                        seedImageMap.set(itemId3, `/game-config/seed_images_named/seed_images/${encodeURIComponent(nestedFile)}`);
                     }
                 }
             }
@@ -524,7 +551,8 @@ function loadPlantPhaseManifest(force = false) {
         const manifest = JSON.parse(fs.readFileSync(plantPhaseManifestPath, 'utf8'));
         const nextMap = new Map();
         for (const [assetName, phases] of Object.entries(manifest)) {
-            nextMap.set(assetName, phases || {});
+            if (!phases || typeof phases !== 'object' || Array.isArray(phases)) continue;
+            nextMap.set(assetName, phases);
         }
         plantPhaseImageMap.clear();
         for (const [assetName, phases] of nextMap) plantPhaseImageMap.set(assetName, phases);
@@ -557,11 +585,16 @@ function getPlantImageByPhase(plantId, phase) {
         || (itemInfo && itemInfo.asset_name)
         || (seedId > 20000 ? `Crop_${seedId - 20000}` : `Plant_${plant.id}`)
     ).trim();
-    if (!assetName) return '';
-    const phases = plantPhaseImageMap.get(assetName);
-    if (!phases) return '';
     const numericPhase = Number(phase) || 1;
-    return phases[String(numericPhase)] || '';
+    const candidates = [assetName];
+    if (plant.id > 1120000) candidates.push(`Crop_${plant.id - 1120000}`);
+    else if (plant.id > 1020000) candidates.push(`Crop_${plant.id - 1020000}`);
+    for (const candidate of candidates) {
+        if (!candidate) continue;
+        const phases = plantPhaseImageMap.get(candidate);
+        if (phases && phases[String(numericPhase)]) return phases[String(numericPhase)];
+    }
+    return '';
 }
 
 /**

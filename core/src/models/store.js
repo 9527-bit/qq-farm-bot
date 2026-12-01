@@ -322,7 +322,17 @@ const DEFAULT_AUTOMATION = {
     fertilizer_land_types: [...DEFAULT_FERTILIZER_LAND_TYPES],
     fertilizer_smart_seconds: 300,
     skip_own_weed_bug: true,
-    golden_bug_clear: true
+    golden_bug_clear: true,
+    // 以薯换福（2026-11-25 ~ 2026-12-09）：全部自动动作默认关闭，由用户主动开启。
+    yishu_claim_seed: false,
+    yishu_share: false,
+    yishu_auto_sell: false,
+    yishu_claim_commission: false,
+    yishu_sell_fallback_own: false,
+    yishu_scan_friend_limit: 50,
+    yishu_scan_interval_minutes: 120,
+    yishu_sell_min_count: 1,
+    yishu_sell_after_time: '14:00'
 };
 
 // 已从前端隐藏的限时活动。即使旧配置或客户端提交 true，也必须在配置边界
@@ -364,11 +374,19 @@ const PET_DIARY_AUTOMATION_KEYS = [
 ];
 const WISH_SIGN_AUTOMATION_KEYS = ['wish_sign_draw', 'wish_sign_claim'];
 const SHARE_REWARD_AUTOMATION_KEYS = ['share_reward_share', 'share_reward_daily', 'share_reward_milestones'];
+const YISHU_HUANFU_AUTOMATION_KEYS = [
+    'yishu_claim_seed',
+    'yishu_share',
+    'yishu_auto_sell',
+    'yishu_claim_commission',
+    'yishu_sell_fallback_own'
+];
 
 // 注意：这里的时间窗与 web/src/constants/activity-windows.ts 是手工同步的两份字面量
 // （core 是 CommonJS、web 是 TS，无法共享模块）。改一处必须改另一处，
 // 否则前端会显示后端已强制关闭的开关。
 const TIMED_ACTIVITY_AUTOMATION_GROUPS = [
+    { startTime: 1795564800, endTime: 1796860799, keys: YISHU_HUANFU_AUTOMATION_KEYS },
     { startTime: 1792029600, endTime: 1794844799, keys: ['mall_coupon_gift_buy', 'milk_tea_cashier', 'milk_tea_wages', 'milk_tea_share_daily', 'milk_tea_share_rewards', 'milk_tea_fund_rewards'] },
     { startTime: 1792029600, endTime: 1794671998, keys: ['milk_tea_upgrade', 'milk_tea_craft', 'milk_tea_boost', 'milk_tea_hire', 'milk_tea_seed_buy'] },
     { startTime: 1790179200, endTime: 1791388799, keys: WISH_SIGN_AUTOMATION_KEYS },
@@ -811,6 +829,14 @@ function normalizeAccountConfig(raw, fallbackConfig = accountFallbackConfig) {
             } else if (key === 'wish_sign_choice') {
                 const choice = Number(value);
                 cfg.automation[key] = Number.isInteger(choice) && choice >= 1 && choice <= 6 ? choice : 1;
+            } else if (key === 'yishu_scan_friend_limit') {
+                cfg.automation[key] = Math.max(1, Math.min(200, Number.parseInt(String(value), 10) || 50));
+            } else if (key === 'yishu_scan_interval_minutes') {
+                cfg.automation[key] = Math.max(5, Math.min(720, Number.parseInt(String(value), 10) || 120));
+            } else if (key === 'yishu_sell_min_count') {
+                cfg.automation[key] = Math.max(1, Math.min(10000, Number.parseInt(String(value), 10) || 1));
+            } else if (key === 'yishu_sell_after_time') {
+                cfg.automation[key] = require('../config/yishu-sell-config').normalizeYishuSellAfterTime(value);
             } else {
                 cfg.automation[key] = !!value;
             }
@@ -1341,6 +1367,14 @@ function applyConfigSnapshot(patch = {}, opts = {}) {
             } else if (key === 'wish_sign_choice') {
                 const choice = Number(value);
                 cfg.automation[key] = Number.isInteger(choice) && choice >= 1 && choice <= 6 ? choice : 1;
+            } else if (key === 'yishu_scan_friend_limit') {
+                cfg.automation[key] = Math.max(1, Math.min(200, Number.parseInt(String(value), 10) || 50));
+            } else if (key === 'yishu_scan_interval_minutes') {
+                cfg.automation[key] = Math.max(5, Math.min(720, Number.parseInt(String(value), 10) || 120));
+            } else if (key === 'yishu_sell_min_count') {
+                cfg.automation[key] = Math.max(1, Math.min(10000, Number.parseInt(String(value), 10) || 1));
+            } else if (key === 'yishu_sell_after_time') {
+                cfg.automation[key] = require('../config/yishu-sell-config').normalizeYishuSellAfterTime(value);
             } else {
                 cfg.automation[key] = !!value;
             }

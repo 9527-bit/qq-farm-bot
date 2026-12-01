@@ -45,14 +45,14 @@ test('supplemental source mappings resolve names and official images', () => {
     [40329, '发财红包'],
     [1040265, '黄金·朱雀花'],
     [1041037, '黄金·银星海棠'],
-    [1041050, '黄金·卷丹百合'],
-    [1046032, '黄金·金盏花'],
-    [1041353, '黄金·粉樱花'],
+    [1041050, '黄金·萱草'],
+    [1046032, '黄金·月见草'],
+    [1041353, '黄金·紫薇'],
     [1049003, '黄金·星语铃花'],
     [301102, '足球'],
     [204003, '黄金·哈哈南瓜塔'],
-    [204006, '星语花铃'],
-    [204007, '黄金·星语花铃'],
+    [204006, '蝶梦星铃'],
+    [204007, '黄金·蝶梦星铃'],
   ]);
 
   for (const [itemId, name] of expected) {
@@ -101,9 +101,9 @@ test('charity flower activity items use official names and static icons', () => 
 test('seed levels come from seed item configuration', () => {
   const seedLevels = new Map(getAllSeeds().map(seed => [seed.seedId, seed.requiredLevel]));
   assert.equal(seedLevels.get(20003), 2, 'carrot seed level');
-  assert.equal(seedLevels.get(20129), 81, 'forget-me-not seed level');
-  assert.equal(seedLevels.get(26032), 1, 'evening primrose seed level');
-  assert.equal(seedLevels.get(20416), 1, 'haha pumpkin seed level');
+  assert.equal(seedLevels.get(20129), 41, 'forget-me-not seed level');
+  assert.equal(seedLevels.get(26032), 21, 'evening primrose seed level');
+  assert.equal(seedLevels.get(20416), 200, 'haha pumpkin seed level');
 });
 
 test('qixi activity items resolve official static icons', () => {

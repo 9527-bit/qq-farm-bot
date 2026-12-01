@@ -38,3 +38,6 @@ export function isWithinActivityWindowMs(window: { startMs: number, endMs: numbe
 
 export const MILK_TEA_ACTIVITY_WINDOW = { startMs: 1792029600000, endMs: 1794844799000, updatedMs: 1792029600000 }
 export const MILK_TEA_BUSINESS_WINDOW = { ...MILK_TEA_ACTIVITY_WINDOW, endMs: 1794671998000 }
+// 以薯换福（活动组 2026111707）：2026-11-25 00:00:00 ~ 2026-12-09 23:59:59（UTC+8）
+// 同步点：core/src/models/store.js 的 TIMED_ACTIVITY_AUTOMATION_GROUPS 有同一份字面量。
+export const YISHU_HUANFU_ACTIVITY_WINDOW = { startMs: 1795564800000, endMs: 1796860799000, updatedMs: 1795564800000 }

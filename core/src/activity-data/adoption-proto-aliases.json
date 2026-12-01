@@ -329,6 +329,14 @@
     "WeatherChangeNotify": "gamepb.weatherpb.WeatherChangeNotify",
     "MugeListReply": "gamepb.activitypb.MugeListReply",
     "MugeOperateRequest": "gamepb.activitypb.MugeOperateRequest",
-    "MugeOperateReply": "gamepb.activitypb.MugeOperateReply"
+    "MugeOperateReply": "gamepb.activitypb.MugeOperateReply",
+    "YshfClaimSeedRequest": "gamepb.activitypb.YshfClaimSeedRequest",
+    "YshfShopQueryRequest": "gamepb.activitypb.YshfShopQueryRequest",
+    "YshfSellRequest": "gamepb.activitypb.YshfSellRequest",
+    "YshfRecordRequest": "gamepb.activitypb.YshfRecordRequest",
+    "YshfExchangeRequest": "gamepb.activitypb.YshfExchangeRequest",
+    "YshfCatalogRequest": "gamepb.activitypb.YshfCatalogRequest",
+    "YshfShareRequest": "gamepb.activitypb.YshfShareRequest",
+    "YshfClaimCommissionRequest": "gamepb.activitypb.YshfClaimCommissionRequest"
   }
 }

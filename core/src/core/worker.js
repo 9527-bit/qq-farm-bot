@@ -1310,6 +1310,7 @@ function applyRuntimeConfig(config, syncStatusAfter = false) {
         const hasAutomation = !!(config && config.automation && typeof config.automation === 'object');
         if (hasAutomation) {
             const newAuto = getAutomation();
+            require('../services/yishuhuanfu-auto').startYishuTimer(workerScheduler, () => loginReady && isRunning && !friendSyncPaused);
 
             const starClaimBecameEnabled = (!prevAuto?.star_solar_claim && newAuto?.star_solar_claim) || (
                 !prevAuto?.star_passport_claim && newAuto?.star_passport_claim
@@ -1668,6 +1669,7 @@ async function startBot(config) {
             }
             try { await require('../services/activity-muge').runMugeAutomation(getAutomation()); } catch (error) { log('活动', error.message); }
         });
+        require('../services/yishuhuanfu-auto').startYishuTimer(workerScheduler, () => loginReady && isRunning && !friendSyncPaused);
         startMysteryShopAutoBuyTimer();
 
         syncStatus();
@@ -1722,6 +1724,7 @@ async function stopBot() {
     stopFriendCheckLoop();
     stopDailyRoutineTimer();
     stopStarActivityClaimTimer();
+    require('../services/yishuhuanfu-auto').stopYishuTimer(workerScheduler);
     workerScheduler.clear('ranch_adoption_tick');
     cleanupTaskSystem();
     workerScheduler.clearAll();
@@ -1794,6 +1797,32 @@ async function executeApiCall(msg) {
                 result = await require('../services/activity-muge').getMugeActivity(); break;
             case 'operateMugeActivity':
                 result = await require('../services/activity-muge').operateMugeActivity(...args); break;
+            case 'getCurrentYishuHuanfuActivity':
+                result = await require('../services/activity-yishuhuanfu').getCurrentYishuHuanfuActivity(...args); break;
+            case 'claimYishuHuanfuSeeds':
+                result = await require('../services/activity-yishuhuanfu').claimYishuHuanfuSeeds(...args); break;
+            case 'queryYishuHuanfuShop':
+                result = await require('../services/activity-yishuhuanfu').queryYishuHuanfuShop(...args); break;
+            case 'scanYishuHuanfuFriendShops':
+                result = await require('../services/activity-yishuhuanfu').scanYishuHuanfuFriendShops(...args); break;
+            case 'sellYishuHuanfuSweetPotato':
+                result = await require('../services/activity-yishuhuanfu').sellYishuHuanfuSweetPotato(...args); break;
+            case 'refreshYishuHuanfuQuote':
+                result = await require('../services/activity-yishuhuanfu').refreshYishuHuanfuQuote(...args); break;
+            case 'queryYishuHuanfuCatalog':
+                result = await require('../services/activity-yishuhuanfu').queryYishuHuanfuCatalog(...args); break;
+            case 'queryYishuHuanfuRecords':
+                result = await require('../services/activity-yishuhuanfu').queryYishuHuanfuRecords(...args); break;
+            case 'claimYishuHuanfuCommission':
+                result = await require('../services/activity-yishuhuanfu').claimYishuHuanfuCommission(...args); break;
+            case 'exchangeYishuHuanfuGoods':
+                result = await require('../services/activity-yishuhuanfu').exchangeYishuHuanfuGoods(...args); break;
+            case 'shareYishuHuanfuShop':
+                result = await require('../services/activity-yishuhuanfu').shareYishuHuanfuShop(...args); break;
+            case 'importYishuHuanfuShareKey':
+                result = await require('../services/activity-yishuhuanfu').importYishuHuanfuShareKey(...args); break;
+            case 'forgetYishuHuanfuShareKey':
+                result = await require('../services/activity-yishuhuanfu').forgetYishuHuanfuShareKey(...args); break;
             case 'getLands':
                 result = await getLandsDetail();
                 try {

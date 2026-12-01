@@ -177,6 +177,28 @@ function createDataProvider(deps) {
             return callWorkerReadOnce(`muge:${id}`, id, 'getMugeActivity', { _timeoutMs: 45000 });
         },
         operateMugeActivity: (ref, action, input) => callWorkerApi(resolveAccountId(ref), 'operateMugeActivity', action, input, { _timeoutMs: 60000 }),
+        getCurrentYishuHuanfuActivity: (ref, options) => {
+            const id = resolveAccountId(ref);
+            return callWorkerReadOnce(`yishuhuanfu:${id}`, id, 'getCurrentYishuHuanfuActivity', options, { _timeoutMs: 45000 });
+        },
+        queryYishuHuanfuCatalog: ref => {
+            const id = resolveAccountId(ref);
+            return callWorkerReadOnce(`yishuhuanfu:catalog:${id}`, id, 'queryYishuHuanfuCatalog', { _timeoutMs: 45000 });
+        },
+        queryYishuHuanfuRecords: ref => {
+            const id = resolveAccountId(ref);
+            return callWorkerReadOnce(`yishuhuanfu:records:${id}`, id, 'queryYishuHuanfuRecords', { _timeoutMs: 45000 });
+        },
+        queryYishuHuanfuShop: (ref, friendGid) => callWorkerApi(resolveAccountId(ref), 'queryYishuHuanfuShop', friendGid, { _timeoutMs: 45000 }),
+        scanYishuHuanfuFriendShops: (ref, options) => callWorkerApi(resolveAccountId(ref), 'scanYishuHuanfuFriendShops', options, { _timeoutMs: 90000 }),
+        claimYishuHuanfuSeeds: ref => callWorkerApi(resolveAccountId(ref), 'claimYishuHuanfuSeeds', { _timeoutMs: 45000 }),
+        sellYishuHuanfuSweetPotato: (ref, friendGid, count) => callWorkerApi(resolveAccountId(ref), 'sellYishuHuanfuSweetPotato', friendGid, count, { _timeoutMs: 60000 }),
+        refreshYishuHuanfuQuote: ref => callWorkerApi(resolveAccountId(ref), 'refreshYishuHuanfuQuote', { _timeoutMs: 45000 }),
+        claimYishuHuanfuCommission: ref => callWorkerApi(resolveAccountId(ref), 'claimYishuHuanfuCommission', { _timeoutMs: 45000 }),
+        exchangeYishuHuanfuGoods: (ref, index, count) => callWorkerApi(resolveAccountId(ref), 'exchangeYishuHuanfuGoods', index, count, { _timeoutMs: 60000 }),
+        shareYishuHuanfuShop: ref => callWorkerApi(resolveAccountId(ref), 'shareYishuHuanfuShop', { _timeoutMs: 45000 }),
+        importYishuHuanfuShareKey: (ref, gid, text) => callWorkerApi(resolveAccountId(ref), 'importYishuHuanfuShareKey', gid, text, { _timeoutMs: 30000 }),
+        forgetYishuHuanfuShareKey: (ref, gid) => callWorkerApi(resolveAccountId(ref), 'forgetYishuHuanfuShareKey', gid, { _timeoutMs: 30000 }),
         // ========== Farm API ==========
         getLands: (ref) => callWorkerApi(resolveAccountId(ref), 'getLands'),
         getDiamondBalance: (ref) => callWorkerApi(resolveAccountId(ref), 'getDiamondBalance'),

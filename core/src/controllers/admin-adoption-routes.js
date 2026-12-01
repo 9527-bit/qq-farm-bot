@@ -26,5 +26,23 @@ function registerAdminAdoptionRoutes({ app, provider, store, getAccountIdFromReq
     route('get', '/api/activities/muge', id => provider.getMugeActivity(id));
     route('post', '/api/activities/muge/:action', (id, req) => provider.operateMugeActivity(id, req.params.action, { answers: req.body?.answers, clear: req.body?.clear }));
     route('get', '/api/activities/muge/window', () => require('../models/adoption-activity-window').readWindow());
+
+    // 以薯换福（2026-11-25 ~ 2026-12-09）：全部走账号归属权限校验（canAccessAccount）。
+    route('get', '/api/activity-center/yishuhuanfu', id => provider.getCurrentYishuHuanfuActivity(id));
+    route('get', '/api/activity-center/yishuhuanfu/catalog', id => provider.queryYishuHuanfuCatalog(id));
+    route('get', '/api/activity-center/yishuhuanfu/records', id => provider.queryYishuHuanfuRecords(id));
+    route('get', '/api/activity-center/yishuhuanfu/shop', (id, req) => provider.queryYishuHuanfuShop(id, req.query?.friendGid ?? null));
+    route('get', '/api/activity-center/yishuhuanfu/friends', (id, req) => provider.scanYishuHuanfuFriendShops(id, {
+        limit: req.query?.limit ?? null,
+        force: req.query?.force === '1' || req.query?.force === 'true',
+    }));
+    route('post', '/api/activity-center/yishuhuanfu/seed/claim', id => provider.claimYishuHuanfuSeeds(id));
+    route('post', '/api/activity-center/yishuhuanfu/sell', (id, req) => provider.sellYishuHuanfuSweetPotato(id, req.body?.friendGid ?? null, req.body?.count ?? null));
+    route('post', '/api/activity-center/yishuhuanfu/exchange', (id, req) => provider.exchangeYishuHuanfuGoods(id, req.body?.index, req.body?.count ?? 1));
+    route('post', '/api/activity-center/yishuhuanfu/quote/refresh', id => provider.refreshYishuHuanfuQuote(id));
+    route('post', '/api/activity-center/yishuhuanfu/commission/claim', id => provider.claimYishuHuanfuCommission(id));
+    route('post', '/api/activity-center/yishuhuanfu/share', id => provider.shareYishuHuanfuShop(id));
+    route('post', '/api/activity-center/yishuhuanfu/share-key', (id, req) => provider.importYishuHuanfuShareKey(id, req.body?.gid, req.body?.text));
+    route('post', '/api/activity-center/yishuhuanfu/share-key/remove', (id, req) => provider.forgetYishuHuanfuShareKey(id, req.body?.gid));
 }
 module.exports = { registerAdminAdoptionRoutes };

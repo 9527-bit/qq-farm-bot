@@ -112,6 +112,15 @@ const defaultAutomation = {
   fertilizer_multi_season: false,
   fertilizer_land_types: [...allFertilizerLandTypes],
   fertilizer_smart_seconds: 300,
+  yishu_claim_seed: false,
+  yishu_share: false,
+  yishu_auto_sell: false,
+  yishu_claim_commission: false,
+  yishu_sell_fallback_own: false,
+  yishu_scan_friend_limit: 50,
+  yishu_scan_interval_minutes: 120,
+  yishu_sell_min_count: 1,
+  yishu_sell_after_time: '14:00',
 }
 
 export function useAutomationSettings({

@@ -26,6 +26,14 @@ function registerAdminActivityUpdateRoutes({ app, provider, requireAdminToken })
         .map(([, value]) => Number(value)),
       2026091000,
       2026091001,
+      2026111700,
+      2026111702,
+      2026111703,
+      2026111704,
+      2026111705,
+      2026111707,
+      2026111708,
+      2026111709,
     ]),
   ];
   const buildDateProbeIds = (days = 3, slots = 10) => {
