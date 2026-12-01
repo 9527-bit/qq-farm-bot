@@ -68,6 +68,7 @@ const { createAdminSessionManager } = require("./admin-session-manager");
 const { registerAdminSuperAdminRoutes } = require("./admin-super-admin-routes");
 const { registerAdminSystemRoutes } = require("./admin-system-routes");
 const { registerAdminUserRoutes } = require("./admin-user-routes");
+const { registerAdminWxCodeGatewayRoutes } = require("./admin-wx-code-gateway-routes");
 const userStore = require("../models/user-store");
 
 const adminLogger = createModuleLogger("admin");
@@ -596,6 +597,12 @@ function startAdminServer(dataProvider) {
     sendProviderError,
     store,
     updateRuntimeConfig,
+  });
+  registerAdminWxCodeGatewayRoutes({
+    app,
+    provider,
+    requireAdminRole,
+    logger: adminLogger,
   });
   registerAdminQrLoginRoutes({ app });
   registerAdminNapcatLoginRoutes({ app });

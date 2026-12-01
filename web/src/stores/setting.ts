@@ -407,6 +407,8 @@ export const useSettingStore = defineStore('setting', () => {
     try {
       const { data } = await api.post('/api/settings/auto-code-refresh/run', {}, {
         headers: { 'x-account-id': accountId },
+        // 与 useWxKickoutRelogin 的 WX_CODE_REFRESH_TIMEOUT_MS 保持一致：换码常超过全局 20 秒超时。
+        timeout: 90_000,
       })
       if (data && data.ok)
         return { ok: true }

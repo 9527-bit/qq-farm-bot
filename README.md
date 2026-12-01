@@ -124,6 +124,7 @@ pnpm dev:web
 - **微信扫码**：进入「添加账号 → 微信扫码」，扫码并在应用宝授权页确认即可自动添加并启动。扫码与 MMTLS 换码链路已内置，无需额外部署第三方登录服务。
 - **QQ / NapCat 扫码**：按上文启用 NapCat profile 后，在「添加账号」中通过 QQ 扫码获取登录凭证。
 - **手机抓包登录**：在「系统配置 → Code/GID 抓取服务」开启服务（仅监听 `18000` 端口），按页面指引安装 CA 证书并配置 Wi-Fi 代理，重开 QQ 农场即可自动捕获 Code 与好友 GID，完成后关闭手机代理。
+- **微信 Code 网关（可选）**：把已扫码微信账号的 `wx.login` 换码能力以兼容 yyb_go 的接口开放给同一内网的青龙等脚本面板，默认关闭，需在「系统配置 → 微信 Code 网关」配置 AppID 白名单与开放账号，部署方式见 [微信 Code 网关](docs/wx-code-gateway.md)。
 - **双端版本自动同步**：登录与心跳回包中的服务端强制/推荐版本会按平台分别同步到「系统配置」中的 QQ 客户端版本与微信客户端版本，互不覆盖。
 
 ## 常用命令
@@ -157,6 +158,7 @@ qq-farm-bot/
 
 - [牧场与活动适配说明](docs/ranch-activity-adoption.md)
 - [多用户后台兼容性说明](docs/admin-compatibility-update.md)
+- [微信 Code 网关](docs/wx-code-gateway.md)
 - [限时活动适配手册](core/docs/activity-update-runbook.md)
 - [TSDK / WASM 更新手册](core/docs/tsdk-update-runbook.md)
 - [TSDK / ACE 运行机制](core/docs/tsdk-ace-runtime.md)

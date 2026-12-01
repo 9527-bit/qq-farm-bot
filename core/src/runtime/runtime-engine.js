@@ -15,6 +15,9 @@ const { createReloginReminderService } = require('./relogin-reminder');
 const { createRuntimeState } = require('./runtime-state');
 const { createWorkerManager } = require('./worker-manager');
 const { createWxKickoutRecoveryService } = require('./wx-kickout-recovery');
+const { createWxCodeGateway } = require('../services/wx-code-gateway/server');
+const { createWxCodeGatewayConfigStore } = require('../services/wx-code-gateway/config-store');
+const { isWxPlatform } = require('../services/wx-login/constants');
 const { resourcePolicy } = require('./resource-policy');
 
 /** 操作类型键列表 */
@@ -157,10 +160,57 @@ function createRuntimeEngine(options = {}) {
     startWorker,
     restartWorker,
     isAccountRunning: accountId => !!workers[accountId],
-    issueCode: (loginBuffer, appId) => getNativeWxLoginCode(loginBuffer, appId),
+    issueCode: (loginBuffer, appId, issueOptions = {}) => getNativeWxLoginCode(loginBuffer, appId, {
+      ...issueOptions,
+      onDiagnostics: diagnostics => logWxCodeDiagnostics(appId, diagnostics),
+    }),
     refreshLoginBuffer: (credential, refreshOptions) => wxLogin.refreshLoginBuffer(credential, refreshOptions),
     log,
     addAccountLog,
+  });
+
+  /** 换码耗时与命中节点写入系统日志（同时输出到 docker logs），只含 AppID 与节点地址，不含凭据。 */
+  function logWxCodeDiagnostics(appId, d) {
+    if (!d) return;
+    const seconds = value => `${(Math.max(0, Number(value) || 0) / 1000).toFixed(1)}s`;
+    const parts = [
+      `微信换码${d.ok ? '成功' : '失败'} appId=${appId}`,
+      `耗时 ${seconds(d.durationMs)}${d.sessionMs ? `（会话 ${seconds(d.sessionMs)}）` : ''}`,
+    ];
+    if (d.longTarget) parts.push(`长连 ${d.longTarget}${d.longPreferredHit ? '(复用)' : ''}`);
+    if (d.shortTarget) parts.push(`短连 ${d.shortTarget}${d.shortPreferredHit ? '(复用)' : ''}`);
+    const failures = [...(d.longFailures || []), ...(d.shortFailures || [])];
+    if (failures.length) parts.push(`失败节点: ${failures.slice(0, 4).join('; ')}`);
+    log(d.ok ? '系统' : '错误', parts.join('，'), { appId, durationMs: d.durationMs });
+  }
+
+  function listWxAccounts() {
+    const accounts = (store.getAccounts().accounts) || [];
+    return accounts
+      .filter(account => account && account.id && isWxPlatform(account.platform))
+      .map((account) => {
+        const id = String(account.id);
+        let record = null;
+        try { record = wxCredentialStore.get(id); } catch {}
+        let blocked = false;
+        try { blocked = wxCredentialStore.isBlocked(id); } catch {}
+        return {
+          id,
+          name: String(account.name || ''),
+          username: String(account.username || ''),
+          openid: record ? String(record.openid || '') : '',
+          credentialReady: !!(record && record.loginBuffer),
+          blocked,
+        };
+      });
+  }
+
+  const wxCodeGatewayConfig = createWxCodeGatewayConfigStore();
+  const wxCodeGateway = createWxCodeGateway({
+    configStore: wxCodeGatewayConfig,
+    issueCodeForApp: (accountId, appId, issueOptions) => wxRecovery.issueCodeForApp(accountId, appId, issueOptions),
+    listWxAccounts,
+    log,
   });
 
   const accountStartup = createAccountStartupService({
@@ -205,6 +255,9 @@ function createRuntimeEngine(options = {}) {
     getWxRecoveryStatus: accountId => wxRecovery.getStatus(accountId),
     prepareAccountForStart: (accountId, prepareOptions) => accountStartup.prepareAccountForStart(accountId, prepareOptions),
     refreshAccountCodeNow: (accountId, reason) => wxRecovery.refreshAccountCodeNow(accountId, reason),
+    wxCodeGateway,
+    wxCodeGatewayConfig,
+    listWxAccounts,
   };
   const dataProvider = createDataProvider(dataProviderDeps);
 
@@ -269,6 +322,15 @@ function createRuntimeEngine(options = {}) {
       startAdminServer(dataProvider);
     }
 
+    // 内部 Code 网关只在部署层显式设置端口时监听；是否放行请求还取决于面板开关、Token 与白名单。
+    const gatewayPort = String(processRef.env.WX_CODE_GATEWAY_PORT || '').trim();
+    if (gatewayPort) {
+      wxCodeGateway.start({
+        port: Number(gatewayPort),
+        host: String(processRef.env.WX_CODE_GATEWAY_HOST || '127.0.0.1').trim() || '127.0.0.1',
+      });
+    }
+
     if (shouldAutoStart) {
       await startAllAccounts();
     }
@@ -283,6 +345,7 @@ function createRuntimeEngine(options = {}) {
   }
 
   function shutdown() {
+    void wxCodeGateway.stop();
     if (wxRecovery) wxRecovery.shutdown();
     stopAllAccounts();
   }

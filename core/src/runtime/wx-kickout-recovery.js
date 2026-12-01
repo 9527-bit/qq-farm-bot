@@ -44,6 +44,7 @@ function createWxKickoutRecoveryService(deps) {
   const pending = new Map();
   // 自动连回、启动前换码与手动刷新共用同一条 singleflight，避免并发签出两份 Code。
   const codeRefreshInFlight = new Map();
+  const appCodeInFlight = new Map();
   const credentialLocks = new Map();
   const keepaliveFailures = new Map();
 
@@ -470,6 +471,99 @@ function createWxKickoutRecoveryService(deps) {
     return result.ok ? result.account : null;
   }
 
+  function codeIssueError(message, status = 400, cause = null) {
+    const error = new Error(message);
+    error.status = status;
+    if (cause) error.cause = cause;
+    return error;
+  }
+
+  /**
+   * 为外部小程序 AppID 签发一次性 wx.login Code（供内部 Code 网关使用）。
+   * 只读复用长凭据：不写回账号的游戏 Code、不启动或重启 Worker；凭据临近过期或换码提示授权异常时
+   * 与农场共用同一把凭据锁滚动续期，明确失效时与农场一致地阻断凭据。
+   */
+  async function runIssueCodeForApp(key, appId, options = {}) {
+    const account = findAccount(key);
+    if (!account || !isWxPlatform(account.platform)) {
+      throw codeIssueError('账号不存在或不是微信账号', 404);
+    }
+    let record;
+    try { record = credentialStore.get(key); } catch { record = null; }
+    if (!record || !record.loginBuffer) {
+      throw codeIssueError('缺少可复用的微信登录凭据，请在面板重新扫码登录', 409);
+    }
+    if (isBlocked(key)) {
+      throw codeIssueError('微信授权已失效，请在面板重新扫码登录', 409);
+    }
+
+    const expectedGeneration = generation(key);
+    const stillCurrent = () => isCurrent(key, expectedGeneration);
+    const issueOptions = Number(options.timeoutMs) > 0 ? { timeoutMs: Number(options.timeoutMs) } : {};
+    let refreshed = false;
+    try {
+      const nearExpiry = !record.expiresAt || Number(record.expiresAt) <= now() + CREDENTIAL_NEAR_EXPIRY_MS;
+      if (nearExpiry && record.refreshToken) {
+        const updated = await refreshCredentialRecord(key, stillCurrent);
+        if (updated) {
+          record = updated;
+          refreshed = true;
+        }
+      }
+
+      let code = '';
+      try {
+        code = String(await issueCode(record.loginBuffer, appId, issueOptions) || '').trim();
+      } catch (error) {
+        const rawMsg = String((error && error.message) || error || '');
+        if (!refreshed && record.refreshToken && shouldRefreshForCodeError(rawMsg)) {
+          const updated = await refreshCredentialRecord(key, stillCurrent);
+          if (updated) {
+            record = updated;
+            refreshed = true;
+          }
+          code = String(await issueCode(record.loginBuffer, appId, issueOptions) || '').trim();
+        } else {
+          throw error;
+        }
+      }
+      if (!code) throw new Error('微信未返回 Code');
+
+      credentialStore.update(key, { lastSuccessAt: now() });
+      if (refreshed) {
+        keepaliveFailures.delete(key);
+        armKeepalive(key, 'normal');
+      }
+      return {
+        code,
+        openid: String(record.openid || ''),
+        accountId: key,
+        accountName: String(account.name || ''),
+      };
+    } catch (error) {
+      if (isDefinitiveWxCredentialError((error && error.message) || error)) {
+        blockCredential(key, account.name);
+      }
+      throw codeIssueError(sanitizeWxCredentialError(error), 502, error);
+    }
+  }
+
+  function issueCodeForApp(accountId, appId, options = {}) {
+    const key = keyOf(accountId);
+    const app = String(appId || '').trim();
+    if (!key) return Promise.reject(codeIssueError('缺少账号', 400));
+    if (!/^wx[0-9a-f]{16}$/i.test(app)) return Promise.reject(codeIssueError('AppID 格式不正确', 400));
+    // 同一账号同一 AppID 的并发请求（如调用方超时重试）共享同一次换码，避免重复 ManualAuth 登录。
+    const flightKey = `${key}\n${app.toLowerCase()}`;
+    const running = appCodeInFlight.get(flightKey);
+    if (running) return running.then(result => ({ ...result, coalesced: true }));
+    const task = runIssueCodeForApp(key, app, options);
+    appCodeInFlight.set(flightKey, task);
+    return task.finally(() => {
+      if (appCodeInFlight.get(flightKey) === task) appCodeInFlight.delete(flightKey);
+    });
+  }
+
   function scheduleKickoutRelogin(accountId, reason, details = {}) {
     const key = keyOf(accountId);
     const cfg = getConfig(key);
@@ -685,6 +779,7 @@ function createWxKickoutRecoveryService(deps) {
     refreshAccountCode,
     refreshAccountCodeNow,
     refreshCodeForStartup,
+    issueCodeForApp,
     bindCredential,
     onManualStart,
     onManualStop,

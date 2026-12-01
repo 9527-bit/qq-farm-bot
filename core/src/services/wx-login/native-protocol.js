@@ -38,6 +38,9 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.getNativeWxLoginCode = getNativeWxLoginCode;
 exports.targets = targets;
+exports.rankTargets = rankTargets;
+exports.probeTarget = probeTarget;
+exports.resetNativeProtocolCaches = resetNativeProtocolCaches;
 const node_crypto_1 = __importDefault(require("node:crypto"));
 const net = __importStar(require("node:net"));
 const U8 = Buffer.from;
@@ -313,7 +316,10 @@ async function socket(host, port, timeout = 3e4) {
         ended = true;
     });
     await new Promise((resolve, reject) => {
-        const timer = setTimeout(() => reject(new Error("connection timeout")), timeout);
+        const timer = setTimeout(() => {
+            s.destroy();
+            reject(new Error("connection timeout"));
+        }, timeout);
         s.once("connect", () => {
             clearTimeout(timer);
             resolve();
@@ -496,124 +502,310 @@ const DEFAULT_SHORT_TARGETS = [
     { ip: "101.91.29.36", port: 443 },
     { ip: "101.226.150.200", port: 443 },
 ];
-async function targets(kind) {
+const HTTPDNS_URL = "http://aedns.weixin.qq.com/cgi-bin/default/getdns?clientversion=0&devicetype=Windows&uin=0&format=json";
+const HTTPDNS_TIMEOUT_MS = 3500;
+const HTTPDNS_CACHE_TTL_MS = 10 * 60000;
+const PROBE_TIMEOUT_MS = 2500;
+const PROBE_GRACE_MS = 250;
+const PREFERRED_TARGET_TTL_MS = 30 * 60000;
+const LONG_TARGET_LIMIT = 12;
+const DEFAULT_CODE_TIMEOUT_MS = 75000;
+// HTTPDNS 结果与最近成功节点只缓存在进程内：减少每次换码的 DNS 往返与串行试错。
+const httpdnsCache = new Map();
+let httpdnsInFlight = null;
+const preferredTargets = new Map();
+function parseHttpdnsTargets(data, kind) {
+    const dns = asRecord(asRecord(data).dns);
+    const domainList = Array.isArray(dns.domainlist) ? dns.domainlist.map(asRecord) : [];
+    const domainNames = kind === "long"
+        ? ["longcloud.weixin.com", "aelong.iot-tencent.com", "aeproxy.weixin.qq.com", "sgilinklong.wechat.com"]
+        : ["shortcloud.weixin.com", "aeshort.iot-tencent.com", "ae.weixin.qq.com", "sgilinkshort.wechat.com"];
+    const item = domainList.find((entry) => domainNames.includes(entry.name));
+    const proto = kind === "long" ? "mmtlsovertcp" : "http";
+    const protocolList = Array.isArray(item?.protocollist) ? item.protocollist.map(asRecord) : [];
+    const portList = protocolList.find((entry) => entry.name === proto)?.portlist;
+    const ports = Array.isArray(portList) ? portList.filter((port) => typeof port === "number") : [];
+    // 端口排序：8080/443/5000 优先（服务器响应快，失败也立即拒绝），80 最后（最常挂起到 read timeout）
+    const orderedPorts = [8080, 443, 5000, 80].filter((p) => ports.includes(p));
+    const effectivePorts = orderedPorts.length ? orderedPorts : (kind === "long" ? [8080, 443, 80] : [80, 8080, 443]);
+    const ipList = Array.isArray(item?.iplist) ? item.iplist.map(asRecord) : [];
+    const ips = ipList.map((entry) => entry.ip).filter((ip) => typeof ip === "string" && ip.length > 0);
+    return ips.flatMap((ip) => effectivePorts.map((port) => ({ ip, port })));
+}
+async function fetchHttpdns() {
+    const controller = new AbortController();
+    // 超时同时覆盖响应头与响应体读取，避免服务端只回头不回体时永久挂起。
+    const timer = setTimeout(() => controller.abort(), HTTPDNS_TIMEOUT_MS);
     try {
-        const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), 3500);
-        const r = await fetch("http://aedns.weixin.qq.com/cgi-bin/default/getdns?clientversion=0&devicetype=Windows&uin=0&format=json", {
+        const r = await fetch(HTTPDNS_URL, {
             headers: { "User-Agent": "MicroMessenger Client" },
             signal: controller.signal,
         });
-        clearTimeout(timer);
-        if (r.ok) {
-            const data = await r.json();
-            const dns = asRecord(asRecord(data).dns);
-            const domainList = Array.isArray(dns.domainlist) ? dns.domainlist.map(asRecord) : [];
-            const domainNames = kind === "long"
-                ? ["longcloud.weixin.com", "aelong.iot-tencent.com", "aeproxy.weixin.qq.com", "sgilinklong.wechat.com"]
-                : ["shortcloud.weixin.com", "aeshort.iot-tencent.com", "ae.weixin.qq.com", "sgilinkshort.wechat.com"];
-            const item = domainList.find((entry) => domainNames.includes(entry.name));
-            const proto = kind === "long" ? "mmtlsovertcp" : "http";
-            const protocolList = Array.isArray(item?.protocollist) ? item.protocollist.map(asRecord) : [];
-            const portList = protocolList.find((entry) => entry.name === proto)?.portlist;
-            const ports = Array.isArray(portList) ? portList.filter((port) => typeof port === "number") : [];
-            // 端口排序：8080/443/5000 优先（服务器响应快，失败也立即拒绝），80 最后（最常挂起到 read timeout）
-            const orderedPorts = [8080, 443, 5000, 80].filter((p) => ports.includes(p));
-            const effectivePorts = orderedPorts.length ? orderedPorts : (kind === "long" ? [8080, 443, 80] : [80, 8080, 443]);
-            const ipList = Array.isArray(item?.iplist) ? item.iplist.map(asRecord) : [];
-            const ips = ipList.map((entry) => entry.ip).filter((ip) => typeof ip === "string" && ip.length > 0);
-            const out = ips.flatMap((ip) => effectivePorts.map((port) => ({ ip, port })));
-            if (out.length) return out;
-        }
-    } catch {
-        // HTTPDNS 请求失败（网络超时/代理拦截/DNS异常等）时降级到内置目标列表
+        if (!r.ok)
+            return null;
+        return await r.json();
     }
-    return kind === "long" ? DEFAULT_LONG_TARGETS : DEFAULT_SHORT_TARGETS;
+    finally {
+        clearTimeout(timer);
+    }
 }
-async function getNativeWxLoginCode(loginBuffer, appId) {
-    const { req, device, host } = manualRequest(loginBuffer, node_crypto_1.default.randomBytes(32));
-    let session = null;
-    const failures = [];
-    for (const t of (await targets("long")).slice(0, 12)) {
-        try {
-            const c = await socket(t.ip, t.port, 5e3);
-            const a = ecdh();
-            const b = ecdh();
-            const hello = ch(a.pub, b.pub);
-            await c.send(rec(22, hello));
-            const sh = await c.take();
-            const serverHello = splitHs(sh.body).body;
-            const extLength = serverHello.readUInt32BE(36);
-            const ext = serverHello.subarray(40, 40 + extLength);
-            if (ext.length < 78 || ext[0] !== 1)
-                throw new Error("invalid ServerHello key-share extension");
-            const secret = node_crypto_1.default.createHash("sha256").update(a.e.computeSecret(ext.subarray(13, 78))).digest();
-            const transcript = [hello, sh.body];
-            const hsKeys = keys(secret, "handshake key expansion", node_crypto_1.default.createHash("sha256").update(Buffer.concat(transcript)).digest());
-            let certHash;
-            const ticketEntries = [];
-            let rxSeq = 1;
-            for (;;) {
-                const r = await c.take();
-                const plain = gcm(hsKeys.sk, hsKeys.si, rxSeq++, r.type, r.body, true);
-                const x = splitHs(plain);
-                if (x.type !== 20)
-                    transcript.push(plain);
-                if (x.type === 15)
-                    certHash = node_crypto_1.default.createHash("sha256").update(Buffer.concat(transcript)).digest();
-                if (x.type === 4) {
-                    let o = 1;
-                    for (let i = 0; i < x.body[0]; i++) {
-                        const n = x.body.readUInt32BE(o);
-                        const e = x.body.subarray(o + 4, o + 4 + n);
-                        o += 4 + n;
-                        ticketEntries.push(e);
-                    }
-                }
-                if (x.type === 20) {
-                    const hash = node_crypto_1.default.createHash("sha256").update(Buffer.concat(transcript)).digest();
-                    const verify = hmac(expand(secret, "server finished", Buffer.alloc(0), 32), hash);
-                    if (!x.body.subarray(2).equals(verify))
-                        throw new Error("MMTLS server verification failed");
-                    const appKeys = keys(expand(secret, "expanded secret", hash, 32), "application data key expansion", hash);
-                    const finish = hs(20, Buffer.concat([Buffer.from([0, 32]), hmac(expand(secret, "client finished", Buffer.alloc(0), 32), hash)]));
-                    await c.send(rec(22, gcm(hsKeys.ck, hsKeys.ci, 1, 22, finish)));
-                    const h = hybrid(req);
-                    const body = Buffer.concat([wpkg({ 1: 1, 2: 0, 3: 0, 4: 0, 5: 524545, 6: 11, 7: 0, 8: 0, 9: 0, 10: 1, 11: 0, 12: 0, 13: 0, 17: 0, 18: 1, 20: 1504, 21: 0, 22: 0, 23: 0, 25: 17, 26: 4, 28: 1, 29: 1, 30: 0 }, { 14: Buffer.alloc(0), 24: device, 27: Buffer.alloc(0) }), h.wire]);
-                    await c.send(rec(23, gcm(appKeys.ck, appKeys.ci, 2, 23, short(3453, 0, body))));
-                    const ar = await c.take();
-                    const auth = parseShort(gcm(appKeys.sk, appKeys.si, rxSeq++, ar.type, ar.body, true));
-                    const s = parseManual(auth.body, h.temp);
-                    const certificateHash = certHash;
-                    const tickets = certificateHash ? ticketEntries.filter((entry) => entry[0] === 1).map((ticket) => ({ psk: expand(secret, "PSK_ACCESS", certificateHash, 32), ticket })) : [];
-                    const firstTicket = tickets[0];
-                    if (!s.sendKey.length || !s.recvKey.length || !s.uin || !firstTicket)
-                        throw new Error("ManualAuth did not return a usable session");
-                    session = { ...s, deviceId: device, hostAppId: host, ...firstTicket };
-                    c.close();
-                    break;
-                }
+async function targets(kind) {
+    const cached = httpdnsCache.get(kind);
+    if (cached && Date.now() - cached.at < HTTPDNS_CACHE_TTL_MS)
+        return cached.list.slice();
+    try {
+        if (!httpdnsInFlight) {
+            httpdnsInFlight = fetchHttpdns().finally(() => {
+                httpdnsInFlight = null;
+            });
+        }
+        const data = await httpdnsInFlight;
+        if (data) {
+            const at = Date.now();
+            for (const k of ["long", "short"]) {
+                const list = parseHttpdnsTargets(data, k);
+                if (list.length)
+                    httpdnsCache.set(k, { at, list });
             }
         }
-        catch (error) {
-            failures.push(`${t.ip}:${t.port} ${errorMessage(error).slice(0, 120)}`);
+    }
+    catch {
+        // HTTPDNS 请求失败（网络超时/代理拦截/DNS异常等）时降级到缓存或内置目标列表
+    }
+    const latest = httpdnsCache.get(kind);
+    if (latest)
+        return latest.list.slice();
+    return (kind === "long" ? DEFAULT_LONG_TARGETS : DEFAULT_SHORT_TARGETS).slice();
+}
+function targetKey(target) {
+    return `${target.ip}:${target.port}`;
+}
+function dedupeTargets(list) {
+    const seen = new Set();
+    const out = [];
+    for (const target of list) {
+        const key = targetKey(target);
+        if (seen.has(key))
+            continue;
+        seen.add(key);
+        out.push(target);
+    }
+    return out;
+}
+/** 只做 TCP 连通性探测（连上即断开），不发送任何微信协议数据。返回 RTT 毫秒，失败返回 -1。 */
+function probeTarget(target, timeoutMs, connect = net.createConnection) {
+    return new Promise((resolve) => {
+        const started = Date.now();
+        let done = false;
+        let s = null;
+        const finish = (ok) => {
+            if (done)
+                return;
+            done = true;
+            clearTimeout(timer);
+            try {
+                s?.destroy();
+            }
+            catch {
+            }
+            resolve(ok ? Date.now() - started : -1);
+        };
+        const timer = setTimeout(() => finish(false), timeoutMs);
+        try {
+            s = connect({ host: target.ip, port: target.port });
+            s.once("connect", () => finish(true));
+            s.once("error", () => finish(false));
         }
-        if (session)
+        catch {
+            finish(false);
+        }
+    });
+}
+/**
+ * 并行探测所有候选节点：首个连通后再等待一个很短的宽限期收集其它结果，按 RTT 排序；
+ * 仍未返回的节点排在已确认失败的节点之前；全部失败时保持原始顺序，交由后续真实握手兜底。
+ */
+function rankTargets(list, options = {}) {
+    const unique = dedupeTargets(list);
+    if (unique.length <= 1)
+        return Promise.resolve(unique);
+    const timeoutMs = options.timeoutMs ?? PROBE_TIMEOUT_MS;
+    const graceMs = options.graceMs ?? PROBE_GRACE_MS;
+    const probe = options.probe || ((target) => probeTarget(target, timeoutMs));
+    return new Promise((resolve) => {
+        const reachable = [];
+        const failed = new Set();
+        let finished = false;
+        let graceTimer = null;
+        const finish = () => {
+            if (finished)
+                return;
+            finished = true;
+            clearTimeout(graceTimer);
+            clearTimeout(hardTimer);
+            reachable.sort((a, b) => a.rtt - b.rtt);
+            const fast = reachable.map((entry) => entry.target);
+            const fastKeys = new Set(fast.map(targetKey));
+            const pending = unique.filter((target) => !fastKeys.has(targetKey(target)) && !failed.has(targetKey(target)));
+            const failedList = unique.filter((target) => failed.has(targetKey(target)));
+            resolve([...fast, ...pending, ...failedList]);
+        };
+        const hardTimer = setTimeout(finish, timeoutMs + 50);
+        for (const target of unique) {
+            Promise.resolve(probe(target)).then((rtt) => {
+                if (finished)
+                    return;
+                if (typeof rtt === "number" && rtt >= 0) {
+                    reachable.push({ target, rtt });
+                    if (!graceTimer)
+                        graceTimer = setTimeout(finish, graceMs);
+                }
+                else {
+                    failed.add(targetKey(target));
+                }
+                if (reachable.length + failed.size === unique.length)
+                    finish();
+            }, () => {
+                failed.add(targetKey(target));
+            });
+        }
+    });
+}
+function isServerRejection(error) {
+    return /ManualAuth rejected/.test(errorMessage(error));
+}
+function remainingMs(deadline) {
+    return deadline - Date.now();
+}
+function deadlineError() {
+    return new Error("wx.login code request deadline exceeded");
+}
+/**
+ * 依次尝试节点：最近成功节点优先直连，失败后再并行探测其余节点并按 RTT 顺序串行尝试。
+ * 每个节点上的真实协议请求仍然串行发送，避免并发 ManualAuth 或重复 js-login。
+ */
+async function tryTargets(kind, limit, deadline, attempt, stats, isFatal = () => false) {
+    const failures = [];
+    let lastError = null;
+    let tried = 0;
+    const list = await targets(kind);
+    const pref = preferredTargets.get(kind);
+    const prefTarget = pref && Date.now() - pref.at < PREFERRED_TARGET_TTL_MS ? pref.target : null;
+    const runOne = async (target) => {
+        tried += 1;
+        try {
+            const value = await attempt(target);
+            preferredTargets.set(kind, { target, at: Date.now() });
+            stats.target = targetKey(target);
+            return { ok: true, value };
+        }
+        catch (error) {
+            lastError = error;
+            failures.push(`${target.ip}:${target.port} ${errorMessage(error).slice(0, 120)}`);
+            return { ok: false, fatal: isFatal(error) };
+        }
+    };
+    if (prefTarget) {
+        stats.preferredTried = true;
+        const result = await runOne(prefTarget);
+        if (result.ok) {
+            stats.preferredHit = true;
+            return { ...result, failures, lastError };
+        }
+        preferredTargets.delete(kind);
+        if (result.fatal)
+            return { ok: false, value: null, failures, lastError };
+    }
+    const rest = list.filter((target) => !prefTarget || targetKey(target) !== targetKey(prefTarget));
+    for (const target of await rankTargets(rest)) {
+        if (tried >= limit)
+            break;
+        if (remainingMs(deadline) <= 0) {
+            lastError = deadlineError();
+            failures.push(lastError.message);
+            break;
+        }
+        const result = await runOne(target);
+        if (result.ok)
+            return { ...result, failures, lastError };
+        // 服务端明确拒绝（如 ManualAuth rejected）与节点无关，换节点重试只会重复登录触发风控。
+        if (result.fatal)
             break;
     }
-    if (!session)
-        throw new Error(`Unable to establish WeChat protocol session: ${failures.join("; ") || "no HTTPDNS target succeeded"}`);
-    const activeSession = session;
-    const env = envelope(activeSession, jsPlain(activeSession.uin, appId, activeSession.hostAppId));
-    const early = async (target) => {
-        const ts = Math.floor(Date.now() / 1e3);
-        const ticket = activeSession.ticket;
-        const hello = pskClientHello(ticket, ts);
-        const ek = oneWayKeys(activeSession.psk, "early data key expansion", node_crypto_1.default.createHash("sha256").update(hello).digest());
-        const type8 = Buffer.from([0, 0, 0, 16, 8, 0, 0, 0, 11, 1, 0, 0, 0, 6, 0, 18, 0, 0, 0, 0]);
-        type8.writeUInt32BE(ts, 16);
-        const body = Buffer.concat([rec(25, hello), rec(25, gcm(ek.key, ek.iv, 1, 25, type8)), rec(23, gcm(ek.key, ek.iv, 2, 23, env)), rec(21, gcm(ek.key, ek.iv, 3, 21, Buffer.from([0, 0, 0, 3, 0, 1, 1])))]);
-        const requestHead = `POST /mmtls/${ts.toString(16).padStart(8, "0")} HTTP/1.0\r
+    return { ok: false, value: null, failures, lastError };
+}
+async function establishSession(t, req, device, host, timeoutMs) {
+    const c = await socket(t.ip, t.port, timeoutMs);
+    try {
+        const a = ecdh();
+        const b = ecdh();
+        const hello = ch(a.pub, b.pub);
+        await c.send(rec(22, hello));
+        const sh = await c.take();
+        const serverHello = splitHs(sh.body).body;
+        const extLength = serverHello.readUInt32BE(36);
+        const ext = serverHello.subarray(40, 40 + extLength);
+        if (ext.length < 78 || ext[0] !== 1)
+            throw new Error("invalid ServerHello key-share extension");
+        const secret = node_crypto_1.default.createHash("sha256").update(a.e.computeSecret(ext.subarray(13, 78))).digest();
+        const transcript = [hello, sh.body];
+        const hsKeys = keys(secret, "handshake key expansion", node_crypto_1.default.createHash("sha256").update(Buffer.concat(transcript)).digest());
+        let certHash;
+        const ticketEntries = [];
+        let rxSeq = 1;
+        for (;;) {
+            const r = await c.take();
+            const plain = gcm(hsKeys.sk, hsKeys.si, rxSeq++, r.type, r.body, true);
+            const x = splitHs(plain);
+            if (x.type !== 20)
+                transcript.push(plain);
+            if (x.type === 15)
+                certHash = node_crypto_1.default.createHash("sha256").update(Buffer.concat(transcript)).digest();
+            if (x.type === 4) {
+                let o = 1;
+                for (let i = 0; i < x.body[0]; i++) {
+                    const n = x.body.readUInt32BE(o);
+                    const e = x.body.subarray(o + 4, o + 4 + n);
+                    o += 4 + n;
+                    ticketEntries.push(e);
+                }
+            }
+            if (x.type === 20) {
+                const hash = node_crypto_1.default.createHash("sha256").update(Buffer.concat(transcript)).digest();
+                const verify = hmac(expand(secret, "server finished", Buffer.alloc(0), 32), hash);
+                if (!x.body.subarray(2).equals(verify))
+                    throw new Error("MMTLS server verification failed");
+                const appKeys = keys(expand(secret, "expanded secret", hash, 32), "application data key expansion", hash);
+                const finish = hs(20, Buffer.concat([Buffer.from([0, 32]), hmac(expand(secret, "client finished", Buffer.alloc(0), 32), hash)]));
+                await c.send(rec(22, gcm(hsKeys.ck, hsKeys.ci, 1, 22, finish)));
+                const h = hybrid(req);
+                const body = Buffer.concat([wpkg({ 1: 1, 2: 0, 3: 0, 4: 0, 5: 524545, 6: 11, 7: 0, 8: 0, 9: 0, 10: 1, 11: 0, 12: 0, 13: 0, 17: 0, 18: 1, 20: 1504, 21: 0, 22: 0, 23: 0, 25: 17, 26: 4, 28: 1, 29: 1, 30: 0 }, { 14: Buffer.alloc(0), 24: device, 27: Buffer.alloc(0) }), h.wire]);
+                await c.send(rec(23, gcm(appKeys.ck, appKeys.ci, 2, 23, short(3453, 0, body))));
+                const ar = await c.take();
+                const auth = parseShort(gcm(appKeys.sk, appKeys.si, rxSeq++, ar.type, ar.body, true));
+                const s = parseManual(auth.body, h.temp);
+                const certificateHash = certHash;
+                const tickets = certificateHash ? ticketEntries.filter((entry) => entry[0] === 1).map((ticket) => ({ psk: expand(secret, "PSK_ACCESS", certificateHash, 32), ticket })) : [];
+                const firstTicket = tickets[0];
+                if (!s.sendKey.length || !s.recvKey.length || !s.uin || !firstTicket)
+                    throw new Error("ManualAuth did not return a usable session");
+                return { ...s, deviceId: device, hostAppId: host, ...firstTicket };
+            }
+        }
+    }
+    finally {
+        c.close();
+    }
+}
+async function requestCodeOverShortLink(activeSession, env, target, timeoutMs) {
+    const ts = Math.floor(Date.now() / 1e3);
+    const ticket = activeSession.ticket;
+    const hello = pskClientHello(ticket, ts);
+    const ek = oneWayKeys(activeSession.psk, "early data key expansion", node_crypto_1.default.createHash("sha256").update(hello).digest());
+    const type8 = Buffer.from([0, 0, 0, 16, 8, 0, 0, 0, 11, 1, 0, 0, 0, 6, 0, 18, 0, 0, 0, 0]);
+    type8.writeUInt32BE(ts, 16);
+    const body = Buffer.concat([rec(25, hello), rec(25, gcm(ek.key, ek.iv, 1, 25, type8)), rec(23, gcm(ek.key, ek.iv, 2, 23, env)), rec(21, gcm(ek.key, ek.iv, 3, 21, Buffer.from([0, 0, 0, 3, 0, 1, 1])))]);
+    const requestHead = `POST /mmtls/${ts.toString(16).padStart(8, "0")} HTTP/1.0\r
 Accept: */*\r
 Cache-Control: no-cache\r
 Connection: close\r
@@ -625,67 +817,118 @@ User-Agent: MicroMessenger Client\r
 X-Online-Host: shortcloud.weixin.com\r
 \r
 `;
-        const c = await socket(target.ip, target.port, 8e3);
-        const chunks = [];
-        c.s.on("data", (chunk) => chunks.push(Buffer.from(chunk)));
+    const c = await socket(target.ip, target.port, timeoutMs);
+    const chunks = [];
+    c.s.on("data", (chunk) => chunks.push(Buffer.from(chunk)));
+    try {
         await c.send(Buffer.concat([U8(requestHead), body]));
         await new Promise((resolve) => {
             c.s.on("end", () => resolve());
-            setTimeout(resolve, 8e3);
+            setTimeout(resolve, timeoutMs);
         });
+    }
+    finally {
         c.close();
-        const raw = Buffer.concat(chunks);
-        const headerEnd = raw.indexOf("\r\n\r\n");
-        if (headerEnd < 0)
-            throw new Error("ShortLink returned an invalid HTTP response");
-        const responseRecords = records(raw.subarray(headerEnd + 4));
-        const serverHello = responseRecords.find((record) => record.type === 22)?.body;
-        const appData = responseRecords.find((record) => record.type === 23)?.body;
-        if (!serverHello || !appData)
-            throw new Error("ShortLink response missing ServerHello/AppData");
-        const transcripts = [Buffer.concat([hello, serverHello]), Buffer.concat([hello, type8, serverHello]), Buffer.concat([hello, serverHello, type8])];
-        for (const transcript of transcripts) {
-            const hk = oneWayKeys(activeSession.psk, "handshake key expansion", node_crypto_1.default.createHash("sha256").update(transcript).digest());
-            for (const seq of [2, 1, 3]) {
+    }
+    const raw = Buffer.concat(chunks);
+    const headerEnd = raw.indexOf("\r\n\r\n");
+    if (headerEnd < 0)
+        throw new Error("ShortLink returned an invalid HTTP response");
+    const responseRecords = records(raw.subarray(headerEnd + 4));
+    const serverHello = responseRecords.find((record) => record.type === 22)?.body;
+    const appData = responseRecords.find((record) => record.type === 23)?.body;
+    if (!serverHello || !appData)
+        throw new Error("ShortLink response missing ServerHello/AppData");
+    const transcripts = [Buffer.concat([hello, serverHello]), Buffer.concat([hello, type8, serverHello]), Buffer.concat([hello, serverHello, type8])];
+    for (const transcript of transcripts) {
+        const hk = oneWayKeys(activeSession.psk, "handshake key expansion", node_crypto_1.default.createHash("sha256").update(transcript).digest());
+        for (const seq of [2, 1, 3]) {
+            try {
+                const decrypted = gcm(hk.key, hk.iv, seq, 23, appData, true);
+                const candidates = [decrypted];
                 try {
-                    const decrypted = gcm(hk.key, hk.iv, seq, 23, appData, true);
-                    const candidates = [decrypted];
-                    try {
-                        candidates.unshift(parseShort(decrypted).body);
-                    }
-                    catch {
-                    }
-                    for (const candidate of candidates) {
-                        for (let offset = 0; offset < Math.min(220, candidate.length); offset++) {
-                            try {
-                                const plain = lz4(unlayout(activeSession.recvKey, candidate.subarray(offset)));
-                                const outer = pbf(plain);
-                                const inner = pbf(requiredField(outer, 2, "wx.login response field 2"));
-                                const code = inner.get(3);
-                                if (Buffer.isBuffer(code) && code.length)
-                                    return code.toString();
-                            }
-                            catch {
-                            }
-                        }
-                    }
+                    candidates.unshift(parseShort(decrypted).body);
                 }
                 catch {
                 }
+                for (const candidate of candidates) {
+                    for (let offset = 0; offset < Math.min(220, candidate.length); offset++) {
+                        try {
+                            const plain = lz4(unlayout(activeSession.recvKey, candidate.subarray(offset)));
+                            const outer = pbf(plain);
+                            const inner = pbf(requiredField(outer, 2, "wx.login response field 2"));
+                            const code = inner.get(3);
+                            if (Buffer.isBuffer(code) && code.length)
+                                return code.toString();
+                        }
+                        catch {
+                        }
+                    }
+                }
+            }
+            catch {
             }
         }
-        throw new Error("ShortLink AppData decrypt/parse failed");
-    };
-    let last = null;
-    for (const t of await targets("short"))
-        try {
-            return await early(t);
-        }
-        catch (e) {
-            last = e;
-        }
-    if (last instanceof Error)
-        throw last;
-    throw new Error(last ? String(last) : "Unable to request wx.login code");
+    }
+    throw new Error("ShortLink AppData decrypt/parse failed");
 }
-
+/**
+ * 通过应用宝 PC 插件身份为任意小程序/小游戏 AppID 申请 wx.login Code。
+ * options.timeoutMs：整体截止时间（默认 75 秒）；options.onDiagnostics：完成或失败时回调耗时与命中节点（不含凭据）。
+ */
+async function getNativeWxLoginCode(loginBuffer, appId, options = {}) {
+    const startedAt = Date.now();
+    const timeoutMs = Number(options.timeoutMs) > 0 ? Number(options.timeoutMs) : DEFAULT_CODE_TIMEOUT_MS;
+    const deadline = startedAt + timeoutMs;
+    const longStats = { target: "", preferredTried: false, preferredHit: false };
+    const shortStats = { target: "", preferredTried: false, preferredHit: false };
+    let longFailures = [];
+    let shortFailures = [];
+    let sessionReadyAt = 0;
+    let ok = false;
+    try {
+        const { req, device, host } = manualRequest(loginBuffer, node_crypto_1.default.randomBytes(32));
+        const longResult = await tryTargets("long", LONG_TARGET_LIMIT, deadline, (t) => establishSession(t, req, device, host, Math.max(500, Math.min(5e3, remainingMs(deadline)))), longStats, isServerRejection);
+        longFailures = longResult.failures;
+        if (!longResult.ok)
+            throw new Error(`Unable to establish WeChat protocol session: ${longResult.failures.join("; ") || "no HTTPDNS target succeeded"}`);
+        sessionReadyAt = Date.now();
+        const activeSession = longResult.value;
+        const env = envelope(activeSession, jsPlain(activeSession.uin, appId, activeSession.hostAppId));
+        const shortResult = await tryTargets("short", Number.POSITIVE_INFINITY, deadline, (t) => requestCodeOverShortLink(activeSession, env, t, Math.max(500, Math.min(8e3, remainingMs(deadline)))), shortStats);
+        shortFailures = shortResult.failures;
+        if (!shortResult.ok) {
+            const last = shortResult.lastError;
+            if (last instanceof Error)
+                throw last;
+            throw new Error(last ? String(last) : "Unable to request wx.login code");
+        }
+        ok = true;
+        return shortResult.value;
+    }
+    finally {
+        if (typeof options.onDiagnostics === "function") {
+            try {
+                options.onDiagnostics({
+                    ok,
+                    durationMs: Date.now() - startedAt,
+                    sessionMs: sessionReadyAt ? sessionReadyAt - startedAt : 0,
+                    longTarget: longStats.target,
+                    shortTarget: shortStats.target,
+                    longPreferredHit: longStats.preferredHit,
+                    shortPreferredHit: shortStats.preferredHit,
+                    longFailures: longFailures.slice(0, 6),
+                    shortFailures: shortFailures.slice(0, 6),
+                });
+            }
+            catch {
+            }
+        }
+    }
+}
+/** 仅供测试：清理进程内 HTTPDNS 缓存与最近成功节点。 */
+function resetNativeProtocolCaches() {
+    httpdnsCache.clear();
+    preferredTargets.clear();
+    httpdnsInFlight = null;
+}

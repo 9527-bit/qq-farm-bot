@@ -1,0 +1,24 @@
+# 内部微信 Code 网关（可选）
+# 复制为 docker-compose.override.yml 后，docker compose / ./compose.sh 会自动合并本文件；
+# docker-compose.override.yml 已被 .gitignore 忽略，git pull 更新不会覆盖你的本地配置。
+#
+#   docker network create farm-shared          # 只需执行一次
+#   cp docker-compose.wx-gateway.example.yml docker-compose.override.yml
+#   ./compose.sh up -d qq-farm-bot
+#
+# 网关端口不做 ports 映射，宿主机与公网均无法访问，只有同在 farm-shared 网络中的容器
+# （如青龙）可以通过 http://qq-farm-bot:3009/yyb/<token> 访问。是否放行请求还取决于
+# 管理面板「系统配置 → 微信 Code 网关」中的总开关、Token、AppID 白名单与开放账号。
+services:
+  qq-farm-bot:
+    environment:
+      WX_CODE_GATEWAY_PORT: "3009"
+      # 容器内需监听全部网卡，其他容器才能连入；网关自身只接受内网来源。
+      WX_CODE_GATEWAY_HOST: "0.0.0.0"
+    networks:
+      - default
+      - farm-shared
+
+networks:
+  farm-shared:
+    external: true

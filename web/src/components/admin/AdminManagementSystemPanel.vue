@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import type { CaptureConfig, LoginLinks, SystemConfig, WxConfig } from '@/composables/useAdminManagementConfig'
 import { ref, watch } from 'vue'
+import AdminWxCodeGatewayCard from '@/components/admin/AdminWxCodeGatewayCard.vue'
 import BaseButton from '@/components/ui/BaseButton.vue'
 import BaseInput from '@/components/ui/BaseInput.vue'
 import BaseSwitch from '@/components/ui/BaseSwitch.vue'
@@ -65,7 +66,7 @@ function handleLogoFileChange(event: Event) {
     </h3>
 
     <div class="rounded-2xl bg-gray-50 px-4 py-3 text-sm text-gray-600 dark:bg-gray-900/40 dark:text-gray-300">
-      修改后会影响登录页、全局连接参数与抓包服务，保存前建议再次核对目标环境。
+      修改后会影响登录页、全局连接参数、抓包服务与微信 Code 网关，保存前建议再次核对目标环境。
     </div>
 
     <div class="space-y-4">
@@ -390,6 +391,8 @@ function handleLogoFileChange(event: Event) {
           </BaseButton>
         </div>
       </div>
+
+      <AdminWxCodeGatewayCard />
     </div>
   </div>
 </template>

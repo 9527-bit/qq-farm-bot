@@ -50,6 +50,19 @@ const DEFAULT_STATUS: WxKickoutReloginStatus = {
 }
 
 const STATUS_POLL_MS = 60_000
+/**
+ * 换码需走微信 MMTLS 多节点探测，常见耗时 20~40 秒，明显超过全局 20 秒超时。
+ * 取 90 秒：留足协议重试时间，同时低于 Cloudflare Tunnel 等反向代理约 100 秒的源站响应上限。
+ */
+export const WX_CODE_REFRESH_TIMEOUT_MS = 90_000
+/** 前端等待超时后后端通常仍在换码，稍后再拉一次状态以反映最终结果。 */
+const REFRESH_TIMEOUT_STATUS_RECHECK_MS = 15_000
+
+export function isRequestTimeoutError(error: any) {
+  return error?.code === 'ECONNABORTED'
+    || error?.code === 'ETIMEDOUT'
+    || /timeout of \d+ms exceeded/i.test(String(error?.message || ''))
+}
 
 interface Options {
   currentAccountId: Ref<any>
@@ -82,6 +95,7 @@ export function useWxKickoutRelogin(options: Options) {
   let statusRequest: Promise<void> | null = null
   let statusSeq = 0
   let pollTimer: ReturnType<typeof setInterval> | null = null
+  let recheckTimer: ReturnType<typeof setTimeout> | null = null
 
   function getAccountId() {
     return String((options.currentAccountId.value as any) ?? '').trim()
@@ -170,14 +184,29 @@ export function useWxKickoutRelogin(options: Options) {
     try {
       const { data } = await api.post('/api/settings/auto-code-refresh/run', {}, {
         headers: { 'x-account-id': accountId },
-      })
+        timeout: WX_CODE_REFRESH_TIMEOUT_MS,
+        skipErrorToast: true,
+      } as any)
       if (!data?.ok)
         throw new Error(data?.error || '刷新失败')
       await loadStatus(true)
       options.showAlert('已换取新 Code 并重新连接账号', 'primary')
     }
     catch (error: any) {
-      options.showAlert(error?.response?.data?.error || error?.message || '换码重连失败', 'danger')
+      if (isRequestTimeoutError(error)) {
+        // 浏览器停止等待不代表后端失败：后端会继续换码并在成功后重启账号。
+        options.showAlert('换码耗时较长，后台仍在处理，请稍后查看账号状态与日志', 'primary')
+        if (recheckTimer)
+          clearTimeout(recheckTimer)
+        recheckTimer = setTimeout(() => {
+          recheckTimer = null
+          if (getAccountId() === accountId)
+            void loadStatus(true)
+        }, REFRESH_TIMEOUT_STATUS_RECHECK_MS)
+      }
+      else {
+        options.showAlert(error?.response?.data?.error || error?.message || '换码重连失败', 'danger')
+      }
     }
     finally {
       refreshing.value = false
@@ -207,6 +236,8 @@ export function useWxKickoutRelogin(options: Options) {
   onUnmounted(() => {
     if (pollTimer)
       clearInterval(pollTimer)
+    if (recheckTimer)
+      clearTimeout(recheckTimer)
     if (canPoll)
       document.removeEventListener('visibilitychange', onVisibilityChange)
   })

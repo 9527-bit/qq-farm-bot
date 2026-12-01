@@ -24,6 +24,8 @@ temp/
 .env
 .env.*
 !.env.compose.example
+# 本地 compose 覆盖（如启用微信 Code 网关），不随仓库更新
+docker-compose.override.yml
 *.log
 /.pnpm-store/
 

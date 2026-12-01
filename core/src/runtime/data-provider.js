@@ -35,7 +35,10 @@ function createDataProvider(deps) {
         onWxCredentialBound,
         onWxReloginConfigChanged,
         getWxRecoveryStatus,
-        prepareAccountForStart
+        prepareAccountForStart,
+        wxCodeGateway,
+        wxCodeGatewayConfig,
+        listWxAccounts
     } = deps;
 
     // 防止手动启停/重启期间并发异步换码发生竞态（如已点击停止但旧启动请求随后完成）。
@@ -112,6 +115,15 @@ function createDataProvider(deps) {
     }
 
     return {
+        /** 内部微信 Code 网关（管理员配置用）；未接入时返回 null。 */
+        getWxCodeGatewayContext: () => (wxCodeGateway && wxCodeGatewayConfig
+            ? {
+                gateway: wxCodeGateway,
+                configStore: wxCodeGatewayConfig,
+                listWxAccounts: typeof listWxAccounts === 'function' ? listWxAccounts : () => [],
+            }
+            : null),
+
         /** 获取账号运行状态 */
         getStatus: (ref) => {
             const id = resolveAccountId(ref);
