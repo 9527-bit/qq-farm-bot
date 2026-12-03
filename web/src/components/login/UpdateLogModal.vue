@@ -2,6 +2,7 @@
 import { marked } from 'marked'
 import { computed, ref } from 'vue'
 import { useModalFocus } from '@/composables/useModalFocus'
+import { UPDATE_LOG_MARKDOWN } from '@/constants/changelog'
 import { useAppStore } from '@/stores/app'
 
 const props = defineProps<{
@@ -12,11 +13,9 @@ const emit = defineEmits<{
   close: []
 }>()
 
-const updateReadme = '暂无更新日志。'
-
 const appStore = useAppStore()
 
-const renderedContent = computed(() => marked.parse(updateReadme, {
+const renderedContent = computed(() => marked.parse(UPDATE_LOG_MARKDOWN, {
   gfm: true,
   breaks: false,
 }) as string)
