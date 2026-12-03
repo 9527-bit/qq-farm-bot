@@ -160,9 +160,13 @@ function createWxCodeGateway(deps) {
     issueHistory.get(`${accountId}\n*`)?.push(ts);
   }
 
+  /** 按 openid 开放（账号删除后重新扫码仍然有效）；旧版按账号 ID 开放的配置继续兼容。 */
   function allowedAccounts(config) {
-    const allowed = new Set(config.accountIds);
-    return (listWxAccounts() || []).filter(account => allowed.has(String(account.id)));
+    const openids = new Set(config.openids || []);
+    const legacyIds = new Set(config.accountIds || []);
+    return (listWxAccounts() || []).filter(account => (
+      (account.openid && openids.has(account.openid)) || legacyIds.has(String(account.id))
+    ));
   }
 
   function findAllowedAccount(config, ref) {

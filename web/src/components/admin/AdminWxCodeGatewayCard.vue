@@ -20,13 +20,14 @@ const {
   loadError,
   enabled,
   apps,
-  accountIds,
+  openids,
+  orphanOpenids,
   dirty,
   load,
   markDirty,
   addApp,
   removeApp,
-  toggleAccount,
+  toggleOpenid,
   save,
   regenerateToken,
 } = useWxCodeGateway({
@@ -51,9 +52,7 @@ const listenText = computed(() => {
   return status.listening ? `${status.host}:${status.port}` : '启动中'
 })
 const listenOk = computed(() => !!snapshot.value?.status.listening)
-const selectedOpenids = computed(() => (snapshot.value?.accounts || [])
-  .filter(account => accountIds.value.includes(account.id) && account.openid)
-  .map(account => account.openid))
+const selectedOpenids = computed(() => openids.value)
 const presetsToShow = computed(() => WX_CODE_GATEWAY_PRESETS
   .filter(preset => !apps.value.some(app => app.appId.toLowerCase() === preset.appId.toLowerCase())))
 
@@ -141,7 +140,7 @@ onMounted(() => {
             开放范围
           </div>
           <div class="mt-1 font-semibold">
-            {{ snapshot.config.accountIds.length }} 个账号 · {{ snapshot.config.apps.length }} 个 AppID
+            {{ snapshot.config.openids.length }} 个微信 · {{ snapshot.config.apps.length }} 个 AppID
           </div>
         </div>
       </div>
@@ -241,14 +240,18 @@ onMounted(() => {
             <label
               v-for="account in snapshot.accounts"
               :key="account.id"
-              class="flex cursor-pointer items-start gap-3 border border-gray-200 rounded-lg px-3 py-2 dark:border-gray-700"
-              :class="accountIds.includes(account.id) ? 'bg-green-50/60 dark:bg-green-900/10' : ''"
+              class="flex items-start gap-3 border border-gray-200 rounded-lg px-3 py-2 dark:border-gray-700"
+              :class="[
+                account.openid && openids.includes(account.openid) ? 'bg-green-50/60 dark:bg-green-900/10' : '',
+                account.openid ? 'cursor-pointer' : 'cursor-not-allowed opacity-60',
+              ]"
             >
               <input
                 type="checkbox"
                 class="mt-1"
-                :checked="accountIds.includes(account.id)"
-                @change="toggleAccount(account.id, ($event.target as HTMLInputElement).checked)"
+                :disabled="!account.openid"
+                :checked="!!account.openid && openids.includes(account.openid)"
+                @change="toggleOpenid(account.openid, ($event.target as HTMLInputElement).checked)"
               >
               <div class="min-w-0 flex-1">
                 <div class="flex flex-wrap items-center gap-2">
@@ -273,6 +276,26 @@ onMounted(() => {
                     aria-label="复制 openid"
                     @click.prevent="copyText(account.openid, 'openid')"
                   />
+                </div>
+              </div>
+            </label>
+            <label
+              v-for="openid in orphanOpenids"
+              :key="`orphan-${openid}`"
+              class="flex cursor-pointer items-start gap-3 border border-amber-200 rounded-lg border-dashed px-3 py-2 dark:border-amber-800"
+            >
+              <input
+                type="checkbox"
+                class="mt-1"
+                checked
+                @change="toggleOpenid(openid, ($event.target as HTMLInputElement).checked)"
+              >
+              <div class="min-w-0 flex-1">
+                <div class="text-amber-700 font-medium dark:text-amber-300">
+                  账号已删除
+                </div>
+                <div class="mt-0.5 truncate text-xs text-gray-500 font-mono dark:text-gray-400">
+                  {{ maskOpenid(openid) }} · 重新扫码添加后自动恢复开放
                 </div>
               </div>
             </label>

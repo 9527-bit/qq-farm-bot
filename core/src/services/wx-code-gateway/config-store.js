@@ -7,6 +7,7 @@ const APP_ID_PATTERN = /^wx[0-9a-f]{16}$/i;
 const MAX_APPS = 50;
 const MAX_APP_NAME_LENGTH = 32;
 const MAX_ACCOUNTS = 200;
+const OPENID_PATTERN = /^[\w-]{6,128}$/;
 
 function asRecord(value) {
   return value && typeof value === 'object' && !Array.isArray(value) ? value : {};
@@ -59,6 +60,21 @@ function normalizeAccountIds(input) {
   return out;
 }
 
+/** openid 是微信身份本身：账号删除后重新扫码添加，农场账号 ID 会变化，但 openid 不变。 */
+function normalizeOpenids(input) {
+  const list = Array.isArray(input) ? input : [];
+  const out = [];
+  const seen = new Set();
+  for (const raw of list) {
+    const openid = String(raw ?? '').trim();
+    if (!OPENID_PATTERN.test(openid) || seen.has(openid)) continue;
+    seen.add(openid);
+    out.push(openid);
+    if (out.length >= MAX_ACCOUNTS) break;
+  }
+  return out;
+}
+
 function normalizeConfig(raw) {
   const src = asRecord(raw);
   return {
@@ -66,6 +82,8 @@ function normalizeConfig(raw) {
     enabled: src.enabled === true,
     token: isValidGatewayToken(src.token) ? src.token : '',
     apps: normalizeApps(src.apps).apps,
+    openids: normalizeOpenids(src.openids),
+    // 旧版按农场账号 ID 开放，仅为兼容读取；保存新配置时会转换为 openid 并清空。
     accountIds: normalizeAccountIds(src.accountIds),
     updatedAt: Number(src.updatedAt) > 0 ? Math.floor(Number(src.updatedAt)) : 0,
   };
@@ -117,6 +135,7 @@ function createWxCodeGatewayConfigStore(options = {}) {
     return {
       ...config,
       apps: config.apps.map(app => ({ ...app })),
+      openids: [...config.openids],
       accountIds: [...config.accountIds],
     };
   }
@@ -136,6 +155,7 @@ function createWxCodeGatewayConfigStore(options = {}) {
       }
       next.apps = apps;
     }
+    if (src.openids !== undefined) next.openids = normalizeOpenids(src.openids);
     if (src.accountIds !== undefined) next.accountIds = normalizeAccountIds(src.accountIds);
     next.updatedAt = now();
     persist(next);
@@ -159,4 +179,5 @@ module.exports = {
   generateGatewayToken,
   normalizeApps,
   normalizeAccountIds,
+  normalizeOpenids,
 };

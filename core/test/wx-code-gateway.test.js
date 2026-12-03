@@ -324,19 +324,58 @@ test('admin gateway routes require the admin role and validate account ids', asy
   assert.equal(snapshot.body.data.config.enabled, false);
   assert.equal(snapshot.body.data.accounts[0].openid, 'oOPENID_ONE_1234');
 
-  const bad = await request(base, { method: 'POST', headers: admin, body: JSON.stringify({ accountIds: ['999'] }) });
-  assert.equal(bad.status, 400);
+  // 旧版前端提交已删除账号的 ID 时不再阻断保存：可识别的换算成 openid，已删除的直接忽略
+  const legacy = await request(base, { method: 'POST', headers: admin, body: JSON.stringify({ accountIds: ['999', '1'] }) });
+  assert.equal(legacy.status, 200);
+  assert.deepEqual(legacy.body.data.config.openids, ['oOPENID_ONE_1234']);
+  assert.deepEqual(configStore.get().accountIds, [], 'legacy account ids are migrated away on save');
 
   const saved = await request(base, {
     method: 'POST',
     headers: admin,
-    body: JSON.stringify({ enabled: true, accountIds: ['1'], apps: [{ appId: SF_APP_ID, name: '顺丰速运' }] }),
+    body: JSON.stringify({
+      enabled: true,
+      openids: ['oOPENID_ONE_1234', 'oDELETED_ACCOUNT_99', 'bad id!'],
+      apps: [{ appId: SF_APP_ID, name: '顺丰速运' }],
+    }),
   });
   assert.equal(saved.status, 200);
   assert.equal(saved.body.data.config.enabled, true);
-  assert.deepEqual(saved.body.data.config.accountIds, ['1']);
+  assert.deepEqual(saved.body.data.config.openids, ['oOPENID_ONE_1234', 'oDELETED_ACCOUNT_99']);
+  assert.equal(saved.body.data.config.accountIds, undefined, 'snapshot exposes openids only');
 
   const oldToken = saved.body.data.config.token;
   const rotated = await request(`${base}/token`, { method: 'POST', headers: admin, body: '{}' });
   assert.notEqual(rotated.body.data.config.token, oldToken);
+});
+
+test('gateway access follows the WeChat openid when an account is deleted and re-added with a new id', async (t) => {
+  const accounts = [{ id: '1', name: 'Jwdlh', openid: 'oOPENID_ONE_1234', credentialReady: true, blocked: false }];
+  const issued = [];
+  const { gateway, configStore } = buildGateway(t, {
+    accounts,
+    issueCodeForApp: async (accountId) => {
+      issued.push(accountId);
+      return { code: 'fresh', openid: 'oOPENID_ONE_1234' };
+    },
+  });
+  const base = await startHttp(t, gateway);
+  // 旧配置按账号 ID 开放
+  configStore.update({ enabled: true, accountIds: ['1'], apps: [{ appId: SF_APP_ID, name: '顺丰速运' }] });
+  const { token } = configStore.get();
+
+  // 账号删除后以新 ID 重新扫码：旧 ID 配置失效
+  accounts.splice(0, 1, { id: '5', name: 'Jwdlh', openid: 'oOPENID_ONE_1234', credentialReady: true, blocked: false });
+  let res = await postJson(`${base}/yyb/${token}/wxapp/getCode`, { app_id: SF_APP_ID, ref: 'oOPENID_ONE_1234' });
+  assert.equal(res.status, 404);
+
+  // 改为按 openid 开放后，无论账号 ID 如何变化都能命中
+  configStore.update({ openids: ['oOPENID_ONE_1234'], accountIds: [] });
+  res = await postJson(`${base}/yyb/${token}/wxapp/getCode`, { app_id: SF_APP_ID, ref: 'oOPENID_ONE_1234' });
+  assert.equal(res.status, 200);
+  assert.deepEqual(issued, ['5']);
+
+  accounts.splice(0, 1, { id: '9', name: 'Jwdlh', openid: 'oOPENID_ONE_1234', credentialReady: true, blocked: false });
+  const listed = await request(`${base}/yyb/${token}/accounts`);
+  assert.deepEqual(listed.body.data.map(item => item.openid), ['oOPENID_ONE_1234']);
 });

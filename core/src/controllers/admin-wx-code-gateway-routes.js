@@ -1,4 +1,15 @@
 const { GATEWAY_LIMITS } = require('../services/wx-code-gateway/server');
+const { normalizeOpenids } = require('../services/wx-code-gateway/config-store');
+
+/** 合并新版 openid 与旧版账号 ID（换算成当前账号的 openid），对外统一以 openid 表示开放范围。 */
+function resolveOpenOpenids(config, accounts) {
+  const openids = new Set(config.openids || []);
+  const legacyIds = new Set(config.accountIds || []);
+  for (const account of accounts) {
+    if (account.openid && legacyIds.has(String(account.id))) openids.add(account.openid);
+  }
+  return [...openids];
+}
 
 /**
  * 内部微信 Code 网关的管理员配置接口。网关 Token 可签发微信 Code，仅管理员可读写。
@@ -17,17 +28,18 @@ function registerAdminWxCodeGatewayRoutes({ app, provider, requireAdminRole, log
 
   function buildSnapshot(context) {
     const config = context.configStore.get();
+    const accounts = context.listWxAccounts();
     return {
       config: {
         enabled: config.enabled,
         token: config.token,
         apps: config.apps,
-        accountIds: config.accountIds,
+        openids: resolveOpenOpenids(config, accounts),
         updatedAt: config.updatedAt,
       },
       status: context.gateway.getStatus(),
       limits: GATEWAY_LIMITS,
-      accounts: context.listWxAccounts().map(account => ({
+      accounts: accounts.map(account => ({
         id: account.id,
         name: account.name,
         username: account.username,
@@ -57,14 +69,17 @@ function registerAdminWxCodeGatewayRoutes({ app, provider, requireAdminRole, log
       const patch = {};
       if (body.enabled !== undefined) patch.enabled = body.enabled === true;
       if (body.apps !== undefined) patch.apps = body.apps;
-      if (body.accountIds !== undefined) {
-        const known = new Set(context.listWxAccounts().map(account => String(account.id)));
-        const requested = Array.isArray(body.accountIds) ? body.accountIds.map(id => String(id)) : [];
-        const unknown = requested.filter(id => !known.has(id));
-        if (unknown.length) {
-          return res.status(400).json({ ok: false, error: `账号不存在或不是微信账号: ${unknown.slice(0, 5).join(', ')}` });
+      if (body.openids !== undefined || body.accountIds !== undefined) {
+        const openids = new Set(normalizeOpenids(body.openids));
+        // 兼容旧版前端仍按账号 ID 提交：换算成 openid，已删除的账号 ID 直接忽略，不再阻断保存。
+        if (Array.isArray(body.accountIds)) {
+          const requested = new Set(body.accountIds.map(id => String(id)));
+          for (const account of context.listWxAccounts()) {
+            if (account.openid && requested.has(String(account.id))) openids.add(account.openid);
+          }
         }
-        patch.accountIds = requested;
+        patch.openids = [...openids];
+        patch.accountIds = [];
       }
       context.configStore.update(patch);
       if (logger && typeof logger.info === 'function') {

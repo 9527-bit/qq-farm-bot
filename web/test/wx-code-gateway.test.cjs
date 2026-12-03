@@ -13,6 +13,12 @@ test('wx code gateway composable targets the admin API with sequence guards and 
   assert.match(source, /document\.hidden/)
   assert.match(source, /visibilitychange/)
   assert.match(source, /clearInterval\(pollTimer\)/)
+  // 按 openid 开放，账号删除重加后不会残留失效的账号 ID 阻断保存
+  assert.match(source, /openids: openids\.value/)
+  assert.doesNotMatch(source, /accountIds/)
+  assert.match(source, /orphanOpenids/)
+  // 组件自行提示错误，避免与全局拦截器重复弹出"请求失败"
+  assert.equal((source.match(/skipErrorToast: true/g) || []).length, 3)
   // 白名单 AppID 校验与后端保持一致
   assert.match(source, /WX_APP_ID_PATTERN = \/\^wx\[0-9a-f\]\{16\}\$\/i/)
 })

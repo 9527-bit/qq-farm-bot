@@ -33,7 +33,8 @@ export interface WxCodeGatewaySnapshot {
     enabled: boolean
     token: string
     apps: WxCodeGatewayApp[]
-    accountIds: string[]
+    /** 按微信 openid 开放：账号删除后重新扫码添加，openid 不变，开放状态自动保留。 */
+    openids: string[]
     updatedAt: number
   }
   status: {
@@ -81,7 +82,7 @@ export function useWxCodeGateway(options: Options) {
   const loadError = ref('')
   const enabled = ref(false)
   const apps = ref<WxCodeGatewayApp[]>([])
-  const accountIds = ref<string[]>([])
+  const openids = ref<string[]>([])
   const dirty = ref(false)
   let loadSeq = 0
   let loadRequest: Promise<void> | null = null
@@ -92,7 +93,7 @@ export function useWxCodeGateway(options: Options) {
     if (syncForm || !dirty.value) {
       enabled.value = data.config.enabled
       apps.value = data.config.apps.map(app => ({ ...app }))
-      accountIds.value = [...data.config.accountIds]
+      openids.value = [...(data.config.openids || [])]
       dirty.value = false
     }
   }
@@ -104,7 +105,7 @@ export function useWxCodeGateway(options: Options) {
     loading.value = true
     const request = (async () => {
       try {
-        const { data } = await api.get('/api/admin/wx-code-gateway')
+        const { data } = await api.get('/api/admin/wx-code-gateway', { skipErrorToast: true } as any)
         if (seq !== loadSeq)
           return
         if (!data?.ok)
@@ -144,15 +145,23 @@ export function useWxCodeGateway(options: Options) {
     markDirty()
   }
 
-  function toggleAccount(id: string, checked: boolean) {
-    const set = new Set(accountIds.value)
+  function toggleOpenid(openid: string, checked: boolean) {
+    if (!openid)
+      return
+    const set = new Set(openids.value)
     if (checked)
-      set.add(id)
+      set.add(openid)
     else
-      set.delete(id)
-    accountIds.value = [...set]
+      set.delete(openid)
+    openids.value = [...set]
     markDirty()
   }
+
+  /** 已开放但当前没有对应账号的 openid（账号被删除且尚未重新扫码），需要单独展示以便取消开放。 */
+  const orphanOpenids = computed(() => {
+    const known = new Set((snapshot.value?.accounts || []).map(account => account.openid).filter(Boolean))
+    return openids.value.filter(openid => !known.has(openid))
+  })
 
   const invalidApps = computed(() => apps.value
     .map((app, index) => ({ app, index }))
@@ -170,8 +179,8 @@ export function useWxCodeGateway(options: Options) {
       const { data } = await api.post('/api/admin/wx-code-gateway', {
         enabled: enabled.value,
         apps: apps.value.map(app => ({ appId: app.appId.trim(), name: app.name.trim() })),
-        accountIds: accountIds.value,
-      })
+        openids: openids.value,
+      }, { skipErrorToast: true } as any)
       if (!data?.ok)
         throw new Error(data?.error || '保存失败')
       applySnapshot(data.data, true)
@@ -190,7 +199,7 @@ export function useWxCodeGateway(options: Options) {
       return
     rotating.value = true
     try {
-      const { data } = await api.post('/api/admin/wx-code-gateway/token', {})
+      const { data } = await api.post('/api/admin/wx-code-gateway/token', {}, { skipErrorToast: true } as any)
       if (!data?.ok)
         throw new Error(data?.error || '重置失败')
       applySnapshot(data.data, false)
@@ -232,14 +241,15 @@ export function useWxCodeGateway(options: Options) {
     loadError,
     enabled,
     apps,
-    accountIds,
+    openids,
+    orphanOpenids,
     dirty,
     invalidApps,
     load,
     markDirty,
     addApp,
     removeApp,
-    toggleAccount,
+    toggleOpenid,
     save,
     regenerateToken,
   }
