@@ -19,23 +19,16 @@ import { useToastStore } from '@/stores/toast'
 import { useUserStore } from '@/stores/user'
 
 const MugeActivityPanel = defineAsyncComponent(() => import('@/components/activity/MugeActivityPanel.vue'))
+const MUGE_ACTIVITY_ID_SET = new Set([2026111700, 2026111702, 2026111703, 2026111704, 2026111705])
 const mugeWindow = ref<any>(null)
 const mugeWindowError = ref('')
-async function loadMugeWindow() {
-  if (!currentAccountId.value) return
-  const id = String(currentAccountId.value)
-  try {
-    const { data } = await api.get('/api/activities/muge', { headers: { 'x-account-id': id }, timeout: 65000, skipErrorToast: true } as any)
-    if (id !== String(currentAccountId.value)) return
-    if (!data.ok) throw new Error(data.error)
-    mugeWindow.value = { startMs: data.data.startTime, endMs: data.data.endTime, status: data.data.active ? 1 : 0, offset: data.data.serverTime - Date.now() }
-    mugeWindowError.value = ''
-  } catch (error: any) {
-    if (id !== String(currentAccountId.value)) return
-    mugeWindowError.value = error.response?.data?.error || error.message
-    const { data } = await api.get('/api/activities/muge/window').catch(() => ({ data: null }))
-    if (id === String(currentAccountId.value)) mugeWindow.value = data?.data || null
-  }
+const mugeUnavailableEnded = ref(false)
+function isMugeWindowEnded(win: any, referenceNowMs = Date.now()) {
+  if (!win)
+    return false
+  const endMs = Number(win.endMs) || 0
+  const adjustedNow = referenceNowMs + (Number(win.offset) || 0)
+  return (endMs > 0 && adjustedNow >= endMs) || (win.status !== undefined && Number(win.status) !== 1 && endMs > 0)
 }
 const PetDiaryActivityPanel = defineAsyncComponent(() => import('@/components/activity/PetDiaryActivityPanel.vue'))
 const MilkTeaActivityPanel = defineAsyncComponent(() => import('@/components/activity/MilkTeaActivityPanel.vue'))
@@ -207,7 +200,9 @@ const activityCards = computed(() => {
       && group.startTime <= item.endTime && item.startTime <= group.endTime)
     if (existing) {
       existing.activityIds.push(item.id)
-      existing.startTime = Math.min(existing.startTime, item.startTime)
+      existing.startTime = existing.startTime > 0 && item.startTime > 0
+        ? Math.min(existing.startTime, item.startTime)
+        : Math.max(existing.startTime, item.startTime)
       existing.endTime = Math.max(existing.endTime, item.endTime)
       if (!existing.imageUrl && item.imageUrl)
         existing.imageUrl = item.imageUrl
@@ -236,10 +231,18 @@ const activityCards = computed(() => {
       activityIds: [2026110100],
     })
   }
-  const MUGE_ACTIVITY_IDS = new Set([2026111700, 2026111702, 2026111703, 2026111704, 2026111705])
+  const MUGE_ACTIVITY_IDS = MUGE_ACTIVITY_ID_SET
   const YISHU_ACTIVITY_IDS = new Set([2026111707, 2026111708, 2026111709])
+  const directoryMuge = source.find(group => group.activityIds.some(id => MUGE_ACTIVITY_IDS.has(Number(id))))
   source.splice(0, source.length, ...source.filter(group => !group.activityIds.some(id => MUGE_ACTIVITY_IDS.has(Number(id)))))
-  source.push({ id: 2026111700, title: '牧歌初启', startTime: (mugeWindow.value?.startMs || 0) / 1000, endTime: (mugeWindow.value?.endMs || 0) / 1000, activityIds: [2026111700] })
+  source.push({
+    id: 2026111700,
+    title: directoryMuge?.title || '牧歌初启',
+    startTime: (mugeWindow.value?.startMs || 0) / 1000 || directoryMuge?.startTime || 0,
+    endTime: (mugeWindow.value?.endMs || 0) / 1000 || directoryMuge?.endTime || 0,
+    imageUrl: directoryMuge?.imageUrl,
+    activityIds: directoryMuge?.activityIds?.length ? directoryMuge.activityIds : [2026111700],
+  })
   if (!source.some(group => group.activityIds.some(id => YISHU_ACTIVITY_IDS.has(Number(id))) || group.title?.includes('以薯换福'))) {
     source.push({
       id: 2026111707,
@@ -301,6 +304,20 @@ const activityCards = computed(() => {
         }
       : { startMs: group.startTime * 1000, endMs: group.endTime * 1000 }
     const hue = Math.abs(group.id * 37) % 360
+    const status: 'upcoming' | 'active' | 'ended' = isMuge
+      ? (() => {
+          const adjustedNow = nowMs.value + (mugeWindow.value?.offset || 0)
+          if (!window.startMs || !window.endMs)
+            return mugeUnavailableEnded.value || activityDirectoryWindows.value.length > 0 ? 'ended' : 'upcoming'
+          if (adjustedNow < window.startMs)
+            return 'upcoming'
+          if (adjustedNow >= window.endMs)
+            return 'ended'
+          if (mugeWindow.value && mugeWindow.value.status !== 1)
+            return 'ended'
+          return mugeUnavailableEnded.value ? 'ended' : 'active'
+        })()
+      : activityWindowStatus(window)
     return {
       permanent: false,
       key: String(group.id),
@@ -327,8 +344,8 @@ const activityCards = computed(() => {
       imagePosition: adapted === 'pet-diary' ? 'center 64%' : 'center',
       window,
       updatedMs: isYishuHuanfu ? YISHU_HUANFU_ACTIVITY_WINDOW.updatedMs : isMuge ? Date.parse('2026-11-19T00:00:00+08:00') : window.startMs,
-      status: isMuge ? (!window.startMs || !window.endMs || nowMs.value + (mugeWindow.value?.offset || 0) < window.startMs ? 'upcoming' : nowMs.value + (mugeWindow.value?.offset || 0) >= window.endMs || mugeWindow.value?.status !== 1 ? 'ended' : 'active') : activityWindowStatus(window),
-      pending: !adapted && group.activityIds.some(id => unknownActivityIds.value.has(id)),
+      status,
+      pending: status !== 'ended' && !adapted && group.activityIds.some(id => unknownActivityIds.value.has(id)),
       backgroundStyle: {
         background: `radial-gradient(circle at 84% 18%, hsl(${(hue + 42) % 360} 82% 68% / 0.38), transparent 34%), radial-gradient(circle at 12% 92%, hsl(${(hue + 310) % 360} 75% 58% / 0.26), transparent 38%), linear-gradient(135deg, hsl(${hue} 52% 38%), hsl(${(hue + 32) % 360} 58% 18%))`,
       },
@@ -456,6 +473,53 @@ async function loadActivityDirectory() {
   }
 }
 
+async function loadMugeWindow(force = false) {
+  if (!currentAccountId.value)
+    return
+  const id = String(currentAccountId.value)
+  const dirWindow = activityDirectoryWindows.value.find(item => MUGE_ACTIVITY_ID_SET.has(Number(item.id)))
+  const cachedResp = await api.get('/api/activities/muge/window', { headers: { 'x-account-id': id }, skipErrorToast: true } as any).catch(() => ({ data: null }))
+  if (id !== String(currentAccountId.value))
+    return
+  const cachedWindow = cachedResp?.data?.data || null
+  if (cachedWindow)
+    mugeWindow.value = cachedWindow
+
+  const dirEndMs = Number(dirWindow?.endTime || 0) * 1000
+  const dirEnded = dirEndMs > 0 && Date.now() >= dirEndMs
+  const dirOnlineLoaded = activityDirectoryActivities.value.length > 0
+  const dirHasActiveMuge = activityDirectoryActivities.value.some(node => MUGE_ACTIVITY_ID_SET.has(Number(node.id)))
+
+  // 已过期或已从在线活动列表下线的活动，不再请求实时接口，也不再展示“暂不可用”警告横幅。
+  if (!force && (isMugeWindowEnded(cachedWindow) || dirEnded || (dirOnlineLoaded && !dirHasActiveMuge && !cachedWindow))) {
+    mugeUnavailableEnded.value = true
+    mugeWindowError.value = ''
+    return
+  }
+
+  try {
+    const { data } = await api.get('/api/activities/muge', { headers: { 'x-account-id': id }, timeout: 65000, skipErrorToast: true } as any)
+    if (id !== String(currentAccountId.value))
+      return
+    if (!data.ok)
+      throw new Error(data.error)
+    mugeWindow.value = { startMs: data.data.startTime, endMs: data.data.endTime, status: data.data.active ? 1 : 0, offset: data.data.serverTime - Date.now() }
+    mugeUnavailableEnded.value = !data.data.active
+    mugeWindowError.value = ''
+  }
+  catch (error: any) {
+    if (id !== String(currentAccountId.value))
+      return
+    const message = String(error?.response?.data?.error || error?.message || '')
+    if (/活动数据暂不可用|尚未开始或已经结束/.test(message)) {
+      mugeUnavailableEnded.value = true
+      mugeWindowError.value = ''
+      return
+    }
+    mugeWindowError.value = message
+  }
+}
+
 async function rescanActivityDirectory() {
   activityScanLoading.value = true
   try {
@@ -562,6 +626,8 @@ async function exchangeStarSand(item: { id: number, itemName?: string, name?: st
 watch(currentAccountId, () => {
   selectedActivity.value = null
   mugeWindow.value = null
+  mugeWindowError.value = ''
+  mugeUnavailableEnded.value = false
   void loadMugeWindow()
   activityStore.clearActivityData()
   refreshAll()
@@ -607,8 +673,9 @@ onMounted(() => {
   }, ACTIVITY_REFRESH_INTERVAL_MS)
   document.addEventListener('visibilitychange', handleVisibilityChange)
   refreshAll()
-  loadActivityDirectory()
-  void loadMugeWindow()
+  void loadActivityDirectory().finally(() => {
+    void loadMugeWindow()
+  })
 })
 onUnmounted(() => {
   if (nowTimer)
@@ -702,7 +769,7 @@ onUnmounted(() => {
         </BaseButton>
       </header>
 
-      <p v-if="mugeWindowError" class="text-sm text-amber-700">牧歌初启：{{ mugeWindowError }} <button class="underline" @click="loadMugeWindow">重试</button></p>
+      <p v-if="mugeWindowError" class="text-sm text-amber-700">牧歌初启：{{ mugeWindowError }} <button class="underline" @click="loadMugeWindow(true)">重试</button></p>
       <div class="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
         <button
           v-for="card in filteredActivityCards"

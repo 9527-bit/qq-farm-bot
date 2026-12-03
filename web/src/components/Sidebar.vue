@@ -91,16 +91,59 @@ async function refreshActivityUpdateReminder() {
   }
   try {
     const { data } = await api.get('/api/activity/update/status')
+    const online = data?.report?.online
+    const nowSec = Math.floor(Date.now() / 1000)
+    const minEpochSec = 1_000_000_000
+    const endTimeById = new Map<number, number>()
+    const titleById = new Map<number, string>()
+    const recordMeta = (node: any, inheritedEnd = 0) => {
+      if (!node || typeof node !== 'object')
+        return
+      const id = Number(node.id)
+      const ownEnd = Number(node.endTime ?? node.end_time ?? 0)
+      const effectiveEnd = ownEnd >= minEpochSec ? ownEnd : inheritedEnd
+      if (id > 0) {
+        if (effectiveEnd >= minEpochSec && effectiveEnd > (endTimeById.get(id) || 0))
+          endTimeById.set(id, effectiveEnd)
+        const title = String(node.title || '').trim()
+        if (title && !titleById.has(id))
+          titleById.set(id, title)
+      }
+      if (Array.isArray(node.children)) {
+        for (const child of node.children)
+          recordMeta(child, effectiveEnd)
+      }
+    }
+    for (const item of Array.isArray(online?.activityWindows) ? online.activityWindows : [])
+      recordMeta(item)
+    for (const item of Array.isArray(online?.activities) ? online.activities : [])
+      recordMeta(item)
+    for (const item of Array.isArray(online?.activities) ? online.activities : []) {
+      const id = Number(item?.id)
+      const parentEnd = endTimeById.get(Number(item?.parentId)) || 0
+      if (id > 0 && !endTimeById.has(id) && parentEnd >= minEpochSec)
+        endTimeById.set(id, parentEnd)
+    }
+    for (const group of Array.isArray(online?.groups) ? online.groups : [])
+      recordMeta(group, endTimeById.get(Number(group?.id)) || 0)
+
     const ids = Array.isArray(data?.report?.unknownActivityIds)
-      ? data.report.unknownActivityIds.map(Number).filter((id: number) => id > 0).sort((a: number, b: number) => a - b)
+      ? data.report.unknownActivityIds
+          .map(Number)
+          .filter((id: number) => {
+            if (!Number.isFinite(id) || id <= 0)
+              return false
+            const endTime = endTimeById.get(id) || 0
+            return !(endTime >= minEpochSec && endTime < nowSec)
+          })
+          .sort((a: number, b: number) => a - b)
       : []
     unadaptedActivityIds.value = ids
     hasUnadaptedActivities.value = ids.length > 0
     const signature = ids.join(',')
     if (signature && signature !== notifiedActivitySignature.value) {
       notifiedActivitySignature.value = signature
-      const groups = Array.isArray(data?.report?.online?.groups) ? data.report.online.groups : []
-      const titles = [...new Set(groups.map((item: any) => String(item?.title || '').trim()).filter(Boolean))]
+      const titles = [...new Set(ids.map((id: number) => titleById.get(id) || '').filter(Boolean))]
       toast.warning(`发现未适配活动：${titles.join('、') || `${ids.length} 个活动组`}`, 8000)
     }
   }

@@ -4,6 +4,7 @@ const { scanActivityUpdates } = require('./activity-update-scanner');
 
 const DEFAULT_INTERVAL_MS = 3 * 60 * 60 * 1000;
 const MIN_INTERVAL_MS = 60 * 1000;
+const MIN_EPOCH_TIMESTAMP_SEC = 1_000_000_000;
 const STATE_FILE = getDataFile('activity-update-report.json');
 
 let timer = null;
@@ -47,7 +48,85 @@ function writeSavedReport(value) {
   }
 }
 
-function analyzeReport(scanned, previous, online = null) {
+function collectOnlineEndTimes(online) {
+  const endTimeById = new Map();
+  if (!online || typeof online !== 'object') return endTimeById;
+  const record = (id, endTime) => {
+    const numId = Number(id);
+    const numEnd = Number(endTime);
+    if (!Number.isFinite(numId) || numId <= 0 || !Number.isFinite(numEnd) || numEnd < MIN_EPOCH_TIMESTAMP_SEC) return;
+    const prev = endTimeById.get(numId) || 0;
+    if (numEnd > prev) endTimeById.set(numId, numEnd);
+  };
+  const visit = (node, inheritedEnd = 0) => {
+    if (!node || typeof node !== 'object') return;
+    const ownEnd = Number(node.endTime ?? node.end_time ?? 0);
+    const effectiveEnd = ownEnd >= MIN_EPOCH_TIMESTAMP_SEC ? ownEnd : inheritedEnd;
+    record(node.id, effectiveEnd);
+    for (const child of node.children || []) visit(child, effectiveEnd);
+  };
+  for (const item of online.activityWindows || []) record(item?.id, item?.endTime ?? item?.end_time);
+  for (const item of online.activities || []) record(item?.id, item?.endTime ?? item?.end_time);
+  for (const item of online.activities || []) {
+    const id = Number(item?.id);
+    const parentEnd = endTimeById.get(Number(item?.parentId));
+    if (id > 0 && !endTimeById.has(id) && parentEnd) record(id, parentEnd);
+  }
+  for (const group of online.groups || []) visit(group, endTimeById.get(Number(group?.id)) || 0);
+  return endTimeById;
+}
+
+function filterActiveUnknownIds(ids, online, knownIds = [], nowSec = Math.floor(Date.now() / 1000)) {
+  const known = new Set((knownIds || []).map(Number));
+  const endTimeById = collectOnlineEndTimes(online);
+  return [...new Set((ids || []).map(Number))]
+    .filter((id) => {
+      if (!Number.isFinite(id) || id <= 0 || known.has(id)) return false;
+      const endTime = endTimeById.get(id) || 0;
+      return !(endTime >= MIN_EPOCH_TIMESTAMP_SEC && endTime < nowSec);
+    })
+    .sort((a, b) => b - a);
+}
+
+function buildCandidateGroups(candidateIds) {
+  const groups = new Map();
+  for (const id of candidateIds) {
+    const date = String(id).slice(0, 8);
+    const items = groups.get(date) || [];
+    items.push(id);
+    groups.set(date, items);
+  }
+  return [...groups.entries()].map(([date, ids]) => ({ date, ids }));
+}
+
+function pruneReportUnknownActivities(targetReport, knownIds = knownActivityIds, nowSec = Math.floor(Date.now() / 1000)) {
+  if (!targetReport || typeof targetReport !== 'object') return targetReport;
+  const online = targetReport.online || null;
+  const rawIds = online?.unknownActivityIds || targetReport.unknownActivityIds || [];
+  const candidateIds = filterActiveUnknownIds(rawIds, online, knownIds, nowSec);
+  const nextOnline = online ? { ...online, unknownActivityIds: candidateIds } : online;
+  return {
+    ...targetReport,
+    status: !targetReport.source && !nextOnline?.available
+      ? 'unavailable'
+      : candidateIds.length ? 'update-found' : 'up-to-date',
+    unknownActivityIds: candidateIds,
+    online: nextOnline,
+    analysis: {
+      ...(targetReport.analysis || {}),
+      candidateGroups: buildCandidateGroups(candidateIds),
+      requiresProtocolSample: candidateIds.length > 0,
+      safeToAutoApply: false,
+      summary: candidateIds.length
+        ? `发现 ${candidateIds.length} 个候选活动 ID，已自动读取在线活动列表和只读活动分组`
+        : nextOnline?.available
+          ? '在线活动列表未发现尚未登记的新活动'
+          : '在线分析等待已连接账号',
+    },
+  };
+}
+
+function analyzeReport(scanned, previous, online = null, options = {}) {
   // 服务刚启动时账号通常尚未连接。此时保留上次成功的在线目录，避免一次
   // “暂不可用”扫描把已经持久化的活动、分组和历史时间窗全部清空。
   const previousOnline = previous?.online;
@@ -66,24 +145,21 @@ function analyzeReport(scanned, previous, online = null) {
         lastSuccessfulScannedAt: previousOnline.lastSuccessfulScannedAt || previousOnline.scannedAt || 0,
       }
     : online;
-  // 正式候选必须得到在线接口确认。本机源码/缓存仅作为辅助证据展示。
-  const candidateIds = [...new Set(effectiveOnline?.unknownActivityIds || [])]
-    .sort((a, b) => b - a);
-  const groups = new Map();
-  for (const id of candidateIds) {
-    const date = String(id).slice(0, 8);
-    const items = groups.get(date) || [];
-    items.push(id);
-    groups.set(date, items);
-  }
+  // 正式候选必须得到在线接口确认，并实时剔除已适配或已过期的历史活动。
+  const nowSec = Number.isFinite(Number(options.nowSec)) ? Number(options.nowSec) : Math.floor(Date.now() / 1000);
+  const activeKnownIds = Array.isArray(options.knownActivityIds) ? options.knownActivityIds : knownActivityIds;
+  const candidateIds = filterActiveUnknownIds(effectiveOnline?.unknownActivityIds || [], effectiveOnline, activeKnownIds, nowSec);
+  const normalizedOnline = effectiveOnline
+    ? { ...effectiveOnline, unknownActivityIds: candidateIds }
+    : effectiveOnline;
   const previousVersion = previous?.source?.version || '';
   return {
     ...scanned,
-    status: !scanned.source && !effectiveOnline?.available
+    status: !scanned.source && !normalizedOnline?.available
       ? 'unavailable'
       : candidateIds.length ? 'update-found' : 'up-to-date',
     unknownActivityIds: candidateIds,
-    online: effectiveOnline,
+    online: normalizedOnline,
     localEvidence: {
       enabled: scanned.localScanEnabled === true,
       unknownActivityIds: scanned.unknownActivityIds || [],
@@ -95,12 +171,12 @@ function analyzeReport(scanned, previous, online = null) {
     sourceChanged: !!previousVersion && previousVersion !== scanned.source?.version,
     previousSourceVersion: previousVersion || null,
     analysis: {
-      candidateGroups: [...groups.entries()].map(([date, ids]) => ({ date, ids })),
+      candidateGroups: buildCandidateGroups(candidateIds),
       requiresProtocolSample: candidateIds.length > 0,
       safeToAutoApply: false,
       summary: candidateIds.length
         ? `发现 ${candidateIds.length} 个候选活动 ID，已自动读取在线活动列表和只读活动分组`
-        : effectiveOnline?.available
+        : normalizedOnline?.available
           ? '在线活动列表未发现尚未登记的新活动'
           : '在线分析等待已连接账号',
     },
@@ -161,18 +237,21 @@ function startActivityUpdateMonitor(options = {}) {
 }
 
 function getActivityUpdateState() {
+  const current = report || readSavedReport();
   return {
     running,
     intervalMs,
     nextScanAt,
-    report: report || readSavedReport(),
+    report: pruneReportUnknownActivities(current, knownActivityIds),
   };
 }
 
 module.exports = {
   DEFAULT_INTERVAL_MS,
   analyzeReport,
+  filterActiveUnknownIds,
   getActivityUpdateState,
+  pruneReportUnknownActivities,
   runActivityUpdateScan,
   startActivityUpdateMonitor,
 };

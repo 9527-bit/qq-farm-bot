@@ -1,6 +1,10 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
-const { analyzeReport, DEFAULT_INTERVAL_MS } = require('../src/services/activity-update-monitor');
+const {
+  analyzeReport,
+  DEFAULT_INTERVAL_MS,
+  pruneReportUnknownActivities,
+} = require('../src/services/activity-update-monitor');
 const { normalizeDiscoveryActivity } = require('../src/services/activity');
 
 test('活动自动检测默认每三小时运行一次', () => {
@@ -87,4 +91,33 @@ test('重启初次在线扫描不可用时保留上次成功活动目录', () =>
   });
   assert.deepEqual(nextUnavailableResult.online.activityWindows, previous.online.activityWindows);
   assert.equal(nextUnavailableResult.online.lastSuccessfulScannedAt, 123456);
+});
+
+test('读取历史缓存报告时自动剔除已过期和已登记活动的待适配提醒', () => {
+  const nowSec = Math.floor(Date.parse('2026-12-03T23:40:00+08:00') / 1000);
+  const cached = {
+    source: null,
+    status: 'update-found',
+    unknownActivityIds: [2026061900, 2026110100, 2026120500],
+    online: {
+      available: true,
+      unknownActivityIds: [2026061900, 2026110100, 2026120500],
+      activities: [
+        { id: 2026061900, title: '粽香大比拼', endTime: nowSec - 86400 * 60 },
+        { id: 2026110100, title: '奶茶热销中', endTime: nowSec + 3600 },
+        { id: 2026120500, title: '进行中的未适配活动', endTime: nowSec + 86400 },
+      ],
+      activityWindows: [],
+      groups: [],
+    },
+  };
+
+  const pruned = pruneReportUnknownActivities(cached, [2026110100], nowSec);
+  assert.deepEqual(pruned.unknownActivityIds, [2026120500]);
+  assert.deepEqual(pruned.online.unknownActivityIds, [2026120500]);
+  assert.equal(pruned.status, 'update-found');
+
+  const allCleared = pruneReportUnknownActivities(cached, [2026110100, 2026120500], nowSec);
+  assert.deepEqual(allCleared.unknownActivityIds, []);
+  assert.equal(allCleared.status, 'up-to-date');
 });
