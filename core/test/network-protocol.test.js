@@ -13,7 +13,8 @@ const OFFICIAL_HEARTBEAT_BODY = '08f9d6ffc5041211312e31342e302e345f3230323630393
 test.before(async () => loadProto());
 
 test('default client protocol is upgraded without replacing custom versions', () => {
-  assert.equal(DEFAULT_CLIENT_VERSION, '1.17.0.4_20261117');
+  assert.equal(DEFAULT_CLIENT_VERSION, '1.17.1.14_20261117');
+  assert.equal(resolveClientVersion('1.17.0.4_20261117'), DEFAULT_CLIENT_VERSION);
   assert.equal(resolveClientVersion('1.13.0.5_20260723'), DEFAULT_CLIENT_VERSION);
   assert.equal(resolveClientVersion('1.13.2.9_20260723'), DEFAULT_CLIENT_VERSION);
   assert.equal(resolveClientVersion('1.15.0.1_20261001'), DEFAULT_CLIENT_VERSION);

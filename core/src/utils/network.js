@@ -280,6 +280,9 @@ async function loginGameScene(sceneId) {
     const data = sceneId === 2 ? scene.big_farm_scene_ext_data : scene.farm_scene_ext_data;
     if (ws !== socket || scene.global_scene_id !== sceneId || !data?.length) throw new Error('游戏场景登录回包不完整或连接已变化');
     userState.globalSceneId = sceneId;
+    if (!userState.unlockedSceneIds.includes(sceneId)) {
+        userState.unlockedSceneIds = [...userState.unlockedSceneIds, sceneId].sort((a, b) => a - b);
+    }
     if (toNum(scene.server_time) > 0) syncServerTime(toNum(scene.server_time));
     return scene;
 }
@@ -972,7 +975,26 @@ async function sendLogin(onLoginSuccess, deviceProtocol) {
 
             startHeartbeat();
             startAceService();
-            if (modern) await loginGameScene(1);
+            if (modern) {
+                await loginGameScene(1);
+                if (ws !== loginSocket) return;
+                // 登录回包里的 unlocked_scene_ids 可能滞后或缺失（QQ 扫码会话已复现）。
+                // 牧场不在列表时主动做一次场景登录探测；成功即补回解锁缓存并切回农场场景。
+                if (!userState.unlockedSceneIds.includes(2)) {
+                    try {
+                        await loginGameScene(2);
+                        log('登录', '牧场场景未随登录下发，已通过场景登录确认解锁');
+                    } catch (e) {
+                        logWarn('登录', `牧场场景解锁探测未通过: ${e.message}`);
+                    }
+                    if (ws !== loginSocket) return;
+                    if (userState.globalSceneId === 2) {
+                        // 恢复失败应让外层终止本次登录并重连，不能把农场留在牧场场景。
+                        await loginGameScene(1);
+                        if (ws !== loginSocket) return;
+                    }
+                }
+            }
             if (onLoginSuccess) await onLoginSuccess();
         } catch (e) {
             log('登录', `登录或场景初始化失败: ${e.message}`);

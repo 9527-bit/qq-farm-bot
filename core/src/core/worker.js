@@ -1757,6 +1757,16 @@ function onReconnectFailed(info) {
 
 // ==================== API 调用处理 ====================
 
+function buildApiErrorMeta(err) {
+    if (!err || typeof err !== 'object') return null;
+    if (!err.code && !err.serverCode && !err.outcomeUnknown) return null;
+    return {
+        code: err.code ? String(err.code) : '',
+        serverCode: Number(err.serverCode) || 0,
+        outcomeUnknown: Boolean(err.outcomeUnknown),
+    };
+}
+
 async function handleApiCall(msg) {
     const context = { deadline: Number(msg.deadline) || Date.now() + 60000, sent: 0, cancelled: false };
     apiContexts.set(msg.id, context);
@@ -1764,7 +1774,14 @@ async function handleApiCall(msg) {
         if (!isRunning || !loginReady) throw new Error('账号未连接');
         await runWithOperationContext(context, () => runExclusiveAutomationTask(`api:${msg.method}`, () => executeApiCall(msg)));
     } catch (error) {
-        sendToMaster({ type: 'api_response', id: msg.id, result: null, error: error.message });
+        const errorMeta = buildApiErrorMeta(error);
+        sendToMaster({
+            type: 'api_response',
+            id: msg.id,
+            result: null,
+            error: error.message,
+            ...(errorMeta ? { errorMeta } : {}),
+        });
     } finally { apiContexts.delete(msg.id); }
 }
 async function executeApiCall(msg) {
@@ -1772,6 +1789,7 @@ async function executeApiCall(msg) {
     const { id, method, args } = msg;
     let result = null;
     let error = null;
+    let errorMeta = null;
 
     // 好友同步操作期间暂停自动化
     const isFriendSync = method === 'getFriends' && args[0] === true
@@ -2232,11 +2250,15 @@ async function executeApiCall(msg) {
                 }
                 break;
             }
+            case 'redeemGiftCode':
+                result = await require('../services/giftcode').redeemGiftCode(...args);
+                break;
             default:
                 error = 'Unknown method';
         }
     } catch (err) {
         error = err.message;
+        errorMeta = buildApiErrorMeta(err);
     }
 
     if (isFriendSync) {
@@ -2250,7 +2272,8 @@ async function executeApiCall(msg) {
         type: 'api_response',
         id,
         result,
-        error
+        error,
+        ...(errorMeta ? { errorMeta } : {}),
     });
 }
 

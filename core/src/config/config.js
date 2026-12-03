@@ -1,7 +1,7 @@
 const process = require('node:process');
 
-const DEFAULT_CLIENT_VERSION = '1.17.0.4_20261117';
-const DEFAULT_WX_CLIENT_VERSION = '1.17.0.4_20261117';
+const DEFAULT_CLIENT_VERSION = '1.17.1.14_20261117';
+const DEFAULT_WX_CLIENT_VERSION = '1.17.1.14_20261117';
 
 function parseClientVersion(value) {
     const match = String(value || '').trim().match(/^(\d+(?:\.\d+){2,4})_(\d{8})$/);

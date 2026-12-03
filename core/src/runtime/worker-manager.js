@@ -676,13 +676,22 @@ function createWorkerManager(deps) {
             }
         } else if (msg.type === 'api_response') {
             // API 响应
-            const { id, result, error } = msg;
+            const { id, result, error, errorMeta } = msg;
             scheduler.clear(`api_timeout_${  accountId  }_${  id}`);
 
             const pending = wrk.requests.get(id);
             if (pending) {
-                if (error) pending.reject(new Error(error));
-                else pending.resolve(result);
+                if (error) {
+                    const errObj = new Error(error);
+                    if (errorMeta && typeof errorMeta === 'object') {
+                        if (errorMeta.code) errObj.code = String(errorMeta.code);
+                        if (errorMeta.serverCode) errObj.serverCode = Number(errorMeta.serverCode) || 0;
+                        if (errorMeta.outcomeUnknown) errObj.outcomeUnknown = true;
+                    }
+                    pending.reject(errObj);
+                } else {
+                    pending.resolve(result);
+                }
                 wrk.requests.delete(id);
             }
         } else if (msg.type === 'friend_blacklist_add') {

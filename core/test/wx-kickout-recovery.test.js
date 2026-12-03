@@ -445,3 +445,86 @@ test('worker-manager routes terminal events once and settings routes enforce mul
   assert.equal(savedPayload.id, '1');
   assert.equal(savedPayload.cfg.delayMinutes, 30);
 });
+
+test('PR #59: login_buffer -101 is retryable and falls back to stored loginBuffer; ManualAuth rejected blocks; blocked kickout logs', async (t) => {
+  const { isDefinitiveWxCredentialError, isLoginBufferStageError } = require('../src/services/wx-login/credential-errors');
+
+  const loginBufErr = credentialResponseError('login_buffer', { code: -101 });
+  const refreshErr = credentialResponseError('refresh_token', { code: -101 });
+  assert.equal(isLoginBufferStageError(loginBufErr.message), true);
+  assert.equal(isDefinitiveWxCredentialError(loginBufErr.message), false);
+  assert.equal(isDefinitiveWxCredentialError(refreshErr.message), true);
+  assert.equal(isDefinitiveWxCredentialError('ManualAuth rejected: -301'), true);
+
+  const dir = makeTempDir(t);
+  const credentialStore = createWxCredentialStore({ filePath: path.join(dir, 'wx-credentials.json') });
+  const clock = Date.parse('2026-12-03T10:00:00Z');
+  const scheduler = createFakeScheduler(() => clock);
+  const accounts = [{ id: '1', name: '测试微信', platform: 'wx', code: 'old-code', autoStart: true }];
+  const logs = [];
+  const startedCodes = [];
+
+  credentialStore.set('1', {
+    openid: 'wx-openid-1',
+    loginBuffer: 'stored-buf-1',
+    refreshToken: 'rt-1',
+    accessToken: 'at-1',
+    expiresIn: 7200,
+    expiresAt: clock + 120_000, // 即将过期，触发换码前 refreshForCode
+  });
+
+  const recovery = createWxKickoutRecoveryService({
+    store: {
+      getAccounts: () => ({ accounts }),
+      getWxKickoutRelogin: () => ({ enabled: true, delayMinutes: 5 }),
+      addOrUpdateAccount(patch) {
+        Object.assign(accounts[0], patch);
+      },
+    },
+    credentialStore,
+    scheduler,
+    now: () => clock,
+    random: () => 0.5,
+    isAccountRunning: () => false,
+    startWorker: (acc) => {
+      startedCodes.push(acc.code);
+      return true;
+    },
+    addAccountLog: (action, msg, id, name) => logs.push({ action, msg, id, name }),
+    refreshLoginBuffer: async (cred, opts) => {
+      // 模拟 refresh_token 已轮换落盘，但后续 login_buffer 返回瞬时 -101
+      const checkpoint = {
+        openid: cred.openid,
+        loginBuffer: cred.loginBuffer,
+        refreshToken: 'rt-rotated',
+        accessToken: 'at-rotated',
+        loginType: 'WX',
+        expiresIn: 7200,
+        expiresAt: clock + 7200_000,
+        observedAt: clock,
+        rotated: true,
+      };
+      if (opts && opts.onCredentialsRefreshed) {
+        await opts.onCredentialsRefreshed(checkpoint);
+      }
+      const err = credentialResponseError('login_buffer', { code: -101 });
+      err.rotatedCredential = checkpoint;
+      throw err;
+    },
+    issueCode: async (buf) => `fallback-code-from-${buf}`,
+  });
+
+  // refreshForCode 遇到 login_buffer 瞬时 -101 时回退旧 loginBuffer 正常换码，且不标记 blocked
+  const ok = await recovery.refreshAccountCode('1', 'manual');
+  assert.equal(ok, true);
+  assert.equal(credentialStore.isBlocked('1'), false);
+  assert.equal(credentialStore.get('1').refreshToken, 'rt-rotated');
+  assert.equal(startedCodes.at(-1), 'fallback-code-from-stored-buf-1');
+
+  // 已被标记阻断后再次被踢，应写入 auto_relogin_blocked 账号日志，不再静默丢弃
+  credentialStore.markBlocked('1', 'refresh_token failed: code=40188');
+  assert.equal(recovery.onTerminalEvent('1', 'kickout', { reason: '异地登录' }), false);
+  assert.ok(logs.some(entry => entry.action === 'auto_relogin_blocked' && entry.id === '1'));
+
+  recovery.shutdown();
+});

@@ -1,3 +1,8 @@
+/** 错误是否来自 refresh_token 成功之后的 login_buffer 阶段。 */
+function isLoginBufferStageError(raw) {
+  return String(raw || '').toLowerCase().includes('login_buffer failed');
+}
+
 /**
  * 微信凭据错误分类：只有明确授权失效才阻断凭据并要求重新扫码，
  * 网络波动、结构异常码（如 -1）仍按可重试失败处理。
@@ -6,7 +11,11 @@ function isDefinitiveWxCredentialError(raw) {
   const message = String(raw || '').toLowerCase();
   if (/\b40188\b/.test(message)) return true;
   if (message.includes('授权范围') && (message.includes('失效') || message.includes('无效') || message.includes('重新扫码'))) return true;
-  if (/code=-101\b/.test(message) && message.includes('credential response rejected')) return true;
+  // login_buffer 阶段发生在 refresh_token 已成功轮换之后，说明刷新凭据本身仍有效；
+  // 此处的 -101 按可重试处理，避免一次瞬时失败就永久封死自动连回。
+  if (/code=-101\b/.test(message) && message.includes('credential response rejected') && !isLoginBufferStageError(message)) return true;
+  // 微信侧明确拒绝用已保存的 loginBuffer 换 Code：重试不会恢复，只能重新扫码。
+  if (message.includes('manualauth rejected')) return true;
   if (message.includes('40030') || message.includes('42007')) return true;
   if (/refresh[ _-]?token/.test(message) && (message.includes('-109') || message.includes('empty token'))) return true;
   return /(?:invalid|expired)\s+(?:refresh[ _-]*)?(?:token|credential)\b/.test(message)
@@ -66,6 +75,7 @@ function sanitizeWxCredentialError(raw) {
 
 module.exports = {
   isDefinitiveWxCredentialError,
+  isLoginBufferStageError,
   shouldRefreshForCodeError,
   credentialResponseError,
   sanitizeWxCredentialError,

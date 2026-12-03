@@ -2,6 +2,7 @@ const { createScheduler } = require('../services/scheduler');
 const { TARGET_APP_ID, isWxPlatform } = require('../services/wx-login/constants');
 const {
   isDefinitiveWxCredentialError,
+  isLoginBufferStageError,
   shouldRefreshForCodeError,
   sanitizeWxCredentialError,
 } = require('../services/wx-login/credential-errors');
@@ -238,6 +239,23 @@ function createWxKickoutRecoveryService(deps) {
     });
   }
 
+  /**
+   * 换 Code 前刷新长凭据。refresh_token 已成功轮换（新 token 已由 checkpoint 落盘）、
+   * 仅 login_buffer 阶段瞬时失败时，沿用已保存的 loginBuffer 继续尝试换 Code，
+   * 不因这一步的临时抖动放弃整次自动连回。
+   */
+  async function refreshForCode(accountId, stillCurrent) {
+    try {
+      return await refreshCredentialRecord(accountId, stillCurrent);
+    } catch (error) {
+      const message = (error && error.message) || error;
+      if (error && error.rotatedCredential && isLoginBufferStageError(message) && !isDefinitiveWxCredentialError(message)) {
+        return credentialStore.get(keyOf(accountId));
+      }
+      throw error;
+    }
+  }
+
   /** 长凭据保活独立于被踢自动连回开关与运行状态：停服或关开关后仍保持凭据不过期。 */
   function armKeepalive(accountId, mode = 'normal') {
     const key = keyOf(accountId);
@@ -324,7 +342,7 @@ function createWxKickoutRecoveryService(deps) {
     try {
       const nearExpiry = !record.expiresAt || Number(record.expiresAt) <= now() + CREDENTIAL_NEAR_EXPIRY_MS;
       if (nearExpiry && record.refreshToken) {
-        const updated = await refreshCredentialRecord(key, stillCurrent);
+        const updated = await refreshForCode(key, stillCurrent);
         if (!stillCurrent()) return failed;
         if (updated) {
           record = updated;
@@ -338,7 +356,7 @@ function createWxKickoutRecoveryService(deps) {
       } catch (error) {
         const rawMsg = String((error && error.message) || error || '');
         if (!refreshed && record.refreshToken && shouldRefreshForCodeError(rawMsg)) {
-          const updated = await refreshCredentialRecord(key, stillCurrent);
+          const updated = await refreshForCode(key, stillCurrent);
           if (!stillCurrent()) return failed;
           if (updated) {
             record = updated;
@@ -576,7 +594,10 @@ function createWxKickoutRecoveryService(deps) {
       safeAccountLog('auto_relogin_unavailable', '该账号没有可复用的微信凭据，请重新扫码一次后再启用自动连回', key, account.name);
       return false;
     }
-    if (isBlocked(key)) return false;
+    if (isBlocked(key)) {
+      safeAccountLog('auto_relogin_blocked', '微信授权已失效，无法自动连回，请在面板重新扫码登录', key, account.name, { reason });
+      return false;
+    }
     if (codeRefreshInFlight.has(key)) return true;
     if (pending.has(key) && typeof scheduler.has === 'function' && scheduler.has(reloginTaskName(key))) {
       return true;

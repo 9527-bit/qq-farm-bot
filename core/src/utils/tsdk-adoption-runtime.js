@@ -10,11 +10,11 @@ const { performance } = require('node:perf_hooks');
 const { CONFIG } = require('../config/config');
 const { ensureDataDir, getResourcePath } = require('../config/runtime-paths');
 const { log, logWarn } = require('./utils');
-const TSDK_VERSION = 'v3.9.0.1794737607';
-const TSDK_SHA256 = 'ab6eb0f0ee86ce8984b0c37a481ff51e7722961ff0b50a9f91e2fa9ff351ce74';
+const TSDK_VERSION = 'v3.9.0.1796042371';
+const TSDK_SHA256 = '01a47de91567f97c7e6b9e3477c73efa86915df40121ba9e5f39e813ce39c984';
 const TSDK_BUILDS = Object.freeze({
-    qq: { file: 'tsdk-qq-1794737607.wasm', version: TSDK_VERSION, sha256: TSDK_SHA256 },
-    wx: { file: 'tsdk-wx-1794837963.wasm', version: 'v3.9.0.1794837963', sha256: 'd14a4f5d59c8a27128019dbad25fe3cd3d5243dfc389eb9bcbb345efb1cebc9a' },
+    qq: { file: 'tsdk-qq-1796042371.wasm', version: TSDK_VERSION, sha256: TSDK_SHA256 },
+    wx: { file: 'tsdk-wx-1796041765.wasm', version: 'v3.9.0.1796041765', sha256: 'a7bedecd9690d9e4b83a990976d462dd3be3e7312729ba7987942106c69527eb' },
 });
 const MINI_PROGRAM_APP_IDS = Object.freeze({
     qq: '1112386029',

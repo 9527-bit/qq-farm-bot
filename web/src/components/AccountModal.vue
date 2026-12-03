@@ -6,6 +6,7 @@ import api from '@/api'
 import BaseButton from '@/components/ui/BaseButton.vue'
 import BaseInput from '@/components/ui/BaseInput.vue'
 import BaseTextarea from '@/components/ui/BaseTextarea.vue'
+import { useToastStore } from '@/stores/toast'
 import { useWxLoginStore } from '@/stores/wx-login'
 import { parseManualLoginInput } from '@/utils/gateway-url'
 
@@ -22,6 +23,7 @@ const QQ_QR_AUTO_REFRESH_MS = 100_000
 const CAPTURE_SUCCESS_STORAGE_KEY = 'capture_login_succeeded'
 
 const wxLoginStore = useWxLoginStore()
+const toast = useToastStore()
 
 interface CaptureFlowState {
   id: string
@@ -404,6 +406,10 @@ async function addAccount(data: any) {
   try {
     const res = await api.post('/api/accounts', data)
     if (res.data.ok) {
+      if (res.data.relogin)
+        toast.info('该账号已存在，已更新其登录凭据')
+      else if (res.data.duplicateName)
+        toast.info('已存在同名备注，已按新账号创建')
       emit('saved')
       close()
     }

@@ -285,6 +285,9 @@ function createDataProvider(deps) {
         // ========== 每日礼包 ==========
         getDailyGifts: (ref) => callWorkerApi(resolveAccountId(ref), 'getDailyGiftOverview'),
 
+        // ========== 口令兑换 ==========
+        redeemGiftCode: (ref, code) => callWorkerApi(resolveAccountId(ref), 'redeemGiftCode', code),
+
         // ========== Mall ==========
         getMallGoods: (ref) => callWorkerApi(resolveAccountId(ref), 'getMallGoods'),
         buyMallGoods: (ref, goodsId, count) => callWorkerApi(resolveAccountId(ref), 'buyMallGoods', goodsId, count),

@@ -51,6 +51,7 @@ const {
   registerAdminFarmResourceRoutes,
 } = require("./admin-farm-resource-routes");
 const { registerAdminFriendRoutes } = require("./admin-friend-routes");
+const { registerAdminGiftCodeRoutes } = require("./admin-giftcode-routes");
 const { registerAdminIllustratedRoutes } = require("./admin-illustrated-routes");
 const { registerAdminLoginLogRoutes } = require("./admin-login-log-routes");
 const { registerAdminPetRoutes } = require("./admin-pet-routes");
@@ -522,6 +523,14 @@ function startAdminServer(dataProvider) {
     store,
     emitRealtimeLog,
     getAccountIdFromRequest,
+    canAccessAccount,
+    sendProviderError,
+  });
+  registerAdminGiftCodeRoutes({
+    app,
+    provider,
+    getAccountIdFromRequest,
+    resolveAccountReference,
     canAccessAccount,
     sendProviderError,
   });

@@ -1,3 +1,5 @@
+const { resolveAccountSaveIntent } = require("../services/account-save-intent");
+
 function createLogQuery(query) {
   return {
     limit: Number.parseInt(query.limit) || 100,
@@ -218,13 +220,71 @@ function registerAdminAccountRoutes({
       const startAfterSave = body.startAfterSave === true;
       delete body.startAfterSave;
       const currentUser = req.currentUser;
-      const isUpdate = !!body.id;
       const isAdmin =
         currentUser &&
         (currentUser.role === "admin" || currentUser.role === "super_admin");
 
+      // 扫码凭证只允许由同一登录用户持有的短期会话写入独立凭据存储（不落明文到 accounts.json）。
+      let pendingWxInfo = null;
+      if (body.wxSessionId && body.wxid && currentUser) {
+        const wxLoginAdapter = require("../services/wx-login-adapter");
+        pendingWxInfo = wxLoginAdapter.peekPendingWxInfo(
+          body.wxSessionId,
+          body.wxid,
+          currentUser.username,
+        );
+        if (!pendingWxInfo) {
+          return res.status(400).json({ ok: false, error: "微信扫码会话无效或已过期，请重新扫码" });
+        }
+      }
+
+      // 备注名可重复，不能当作账号身份键；按 platform + gid/openid/uin 判重，且仅在当前用户自有账号内匹配。
+      const allAccounts = getAccountsForUser();
+      const candidateAccounts = currentUser
+        ? (isAdmin
+            ? allAccounts.filter((account) => account && (!account.username || account.username === currentUser.username))
+            : getAccountsForUser(currentUser.username))
+        : allAccounts;
+      const credentialOpenid = String((pendingWxInfo && pendingWxInfo.credential && pendingWxInfo.credential.openid) || "").trim();
+      const identityOf = (account) => {
+        const id = String((account && account.id) || "");
+        let openid = String((account && (account.wxid || account.openid)) || "").trim();
+        if (!openid && id) {
+          try {
+            const { wxCredentialStore } = require("../services/wx-login/credential-store");
+            openid = String((wxCredentialStore.get(id) && wxCredentialStore.get(id).openid) || "").trim();
+          } catch {
+            openid = "";
+          }
+        }
+        if (!openid) {
+          openid = String((account && account.openId) || "").trim();
+        }
+        return {
+          platform: account && account.platform,
+          gid: account && account.gid,
+          openid,
+          uin: (account && (account.uin || account.qq)) || "",
+        };
+      };
+      const saveIntent = resolveAccountSaveIntent({
+        requestedId: body.id,
+        requestedName: String(body.name || "").trim(),
+        accounts: candidateAccounts,
+        identity: {
+          platform: body.platform,
+          gid: body.gid,
+          openid: credentialOpenid || body.wxid || body.openid || body.openId,
+          uin: body.uin,
+          qq: body.qq,
+        },
+        identityOf,
+      });
+      const updateRef = saveIntent.updateId;
+      const isUpdate = saveIntent.isUpdate;
+
       if (isUpdate && currentUser && !isAdmin) {
-        if (!canAccessAccount(req, resolveAccountReference(body.id))) {
+        if (!canAccessAccount(req, resolveAccountReference(updateRef))) {
           return res.status(403).json({ ok: false, error: "无权访问此账号" });
         }
       }
@@ -241,23 +301,26 @@ function registerAdminAccountRoutes({
         }
       }
 
-      const resolvedId = isUpdate ? resolveAccountReference(body.id) : "";
+      const resolvedId = isUpdate ? resolveAccountReference(updateRef) : "";
       const nextAccount = isUpdate
-        ? { ...body, id: resolvedId || String(body.id) }
-        : body;
+        ? { ...body, id: resolvedId || String(updateRef) }
+        : { ...body };
 
-      // 扫码凭证只允许由同一登录用户持有的短期会话写入独立凭据存储（不落明文到 accounts.json）。
-      let pendingWxInfo = null;
-      if (body.wxSessionId && body.wxid && currentUser) {
-        const wxLoginAdapter = require("../services/wx-login-adapter");
-        pendingWxInfo = wxLoginAdapter.peekPendingWxInfo(
-          body.wxSessionId,
-          body.wxid,
-          currentUser.username,
-        );
-        if (!pendingWxInfo) {
-          return res.status(400).json({ ok: false, error: "微信扫码会话无效或已过期，请重新扫码" });
+      const existingBeforeSave = isUpdate
+        ? allAccounts.find((account) => String(account.id) === String(nextAccount.id)) || null
+        : null;
+      if (saveIntent.match === "identity") {
+        // 同一游戏账号重新登录：保留用户已起的备注，只更新凭据与身份字段。
+        if (existingBeforeSave && existingBeforeSave.name) nextAccount.name = existingBeforeSave.name;
+        if (saveIntent.identity.openid && saveIntent.identity.platform === "wx" && !nextAccount.wxid) {
+          nextAccount.wxid = saveIntent.identity.openid;
         }
+        if (saveIntent.identity.gid && !nextAccount.gid) nextAccount.gid = saveIntent.identity.gid;
+      } else if (!isUpdate && saveIntent.identity.openid && saveIntent.identity.platform === "wx" && !nextAccount.wxid) {
+        nextAccount.wxid = saveIntent.identity.openid;
+      }
+
+      if (pendingWxInfo) {
         Object.assign(nextAccount, {
           loginBuffer: "",
           refreshtoken: "",
@@ -271,9 +334,7 @@ function registerAdminAccountRoutes({
       let clearOldWxCredential = false;
       let existingCodeBeforeSave = "";
       if (isUpdate) {
-        const existing = getAccountsForUser().find(
-          (account) => String(account.id) === String(nextAccount.id),
-        );
+        const existing = existingBeforeSave;
         existingCodeBeforeSave = String((existing && existing.code) || "").trim();
         const wxidChanged = existing
           && Object.hasOwn(body, "wxid")
@@ -307,10 +368,16 @@ function registerAdminAccountRoutes({
       }
 
       if (!isUpdate && currentUser) nextAccount.username = currentUser.username;
+      const knownIds = !isUpdate
+        ? new Set(allAccounts.map((item) => String((item && item.id) || "")))
+        : null;
       const data = addOrUpdateAccount(nextAccount);
+      const createdAccount = knownIds
+        ? (data.accounts || []).find((item) => !knownIds.has(String((item && item.id) || ""))) || data.accounts.at(-1) || null
+        : null;
       const savedAccountId = isUpdate
         ? String(nextAccount.id)
-        : String((data.accounts.at(-1) || {}).id || "");
+        : String((createdAccount && createdAccount.id) || "");
       const clientVersionUpdated = syncGatewayClientVersion(gateway, store, updateRuntimeConfig, nextAccount.platform);
 
       if (clearOldWxCredential && savedAccountId && provider.onWxAccountDeleted) {
@@ -328,9 +395,16 @@ function registerAdminAccountRoutes({
       if (provider.addAccountLog) {
         const accountId = savedAccountId;
         const name = nextAccount.name || "";
+        const logText = isUpdate
+          ? (saveIntent.match === "identity"
+              ? `重新登录账号（游戏身份匹配）: ${name || accountId}`
+              : `更新账号: ${name || accountId}`)
+          : (saveIntent.duplicateName
+              ? `添加账号（存在同名备注，已创建新账号）: ${name || accountId}`
+              : `添加账号: ${name || accountId}`);
         provider.addAccountLog(
           isUpdate ? "update" : "add",
-          (isUpdate ? "更新账号: " : "添加账号: ") + (name || accountId),
+          logText,
           accountId,
           name,
         );
@@ -343,7 +417,7 @@ function registerAdminAccountRoutes({
       let autoRefreshEnabled = false;
       let startQueued = false;
       if (!isUpdate) {
-        const created = data.accounts.at(-1);
+        const created = createdAccount;
         if (created) {
           const isNativeWxScan = created.platform === "wx"
             && created.loginType === "wx_qr"
@@ -371,7 +445,7 @@ function registerAdminAccountRoutes({
             }
           });
         }
-      } else if (!onlyRenaming && (wasRunning || startAfterSave)) {
+      } else if (!onlyRenaming && (wasRunning || startAfterSave || saveIntent.match === "identity")) {
         startQueued = true;
         const startOperation = wasRunning
           ? provider.restartAccount(nextAccount.id, { freshCode: hasFreshCode })
@@ -392,6 +466,10 @@ function registerAdminAccountRoutes({
       res.json({
         ok: true,
         data: provider.getAccounts(),
+        duplicateName: saveIntent.duplicateName,
+        match: saveIntent.match,
+        relogin: saveIntent.match === "identity",
+        matchedAccountId: saveIntent.match === "identity" ? savedAccountId : "",
         startup: { queued: startQueued, autoRefreshEnabled },
         clientVersion: gateway ? gateway.clientVersion : "",
         clientVersionUpdated,

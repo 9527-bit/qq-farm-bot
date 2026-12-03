@@ -1,15 +1,28 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 import BagPanel from '@/components/BagPanel.vue'
 import FarmPanel from '@/components/FarmPanel.vue'
+import GiftCodeRedeemPanel from '@/components/GiftCodeRedeemPanel.vue'
 import TaskPanel from '@/components/TaskPanel.vue'
 
-const currentTab = ref<'farm' | 'bag' | 'task'>('farm')
+type PersonalTab = 'farm' | 'bag' | 'task' | 'giftcode'
+
+const currentTab = ref<PersonalTab>('farm')
+
+const activePanel = computed(() => {
+  if (currentTab.value === 'bag')
+    return BagPanel
+  if (currentTab.value === 'task')
+    return TaskPanel
+  if (currentTab.value === 'giftcode')
+    return GiftCodeRedeemPanel
+  return FarmPanel
+})
 </script>
 
 <template>
   <div class="h-full flex flex-col p-4">
-    <div class="mb-4 flex space-x-2">
+    <div class="mb-4 flex flex-wrap gap-2">
       <button
         class="rounded-lg px-4 py-2 font-medium transition-colors"
         :class="currentTab === 'farm'
@@ -49,6 +62,19 @@ const currentTab = ref<'farm' | 'bag' | 'task'>('farm')
           <span>我的任务</span>
         </div>
       </button>
+      <button
+        class="rounded-lg px-4 py-2 font-medium transition-colors"
+        :class="currentTab === 'giftcode'
+          ? 'text-white shadow-md'
+          : 'bg-white text-gray-600 hover:bg-gray-100 dark:bg-gray-800 dark:text-gray-300 dark:hover:bg-gray-700'"
+        :style="currentTab === 'giftcode' ? { backgroundColor: 'var(--theme-primary)' } : {}"
+        @click="currentTab = 'giftcode'"
+      >
+        <div class="flex items-center space-x-2">
+          <div class="i-carbon-gift text-lg" />
+          <span>口令兑换</span>
+        </div>
+      </button>
     </div>
 
     <div class="flex-1 overflow-hidden overflow-y-auto">
@@ -61,7 +87,7 @@ const currentTab = ref<'farm' | 'bag' | 'task'>('farm')
         leave-from-class="transform opacity-100 scale-100"
         leave-to-class="transform opacity-0 scale-95"
       >
-        <component :is="currentTab === 'farm' ? FarmPanel : (currentTab === 'bag' ? BagPanel : TaskPanel)" />
+        <component :is="activePanel" />
       </Transition>
     </div>
   </div>

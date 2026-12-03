@@ -5,6 +5,7 @@ import { useModalFocus } from '@/composables/useModalFocus'
 import BaseButton from '@/components/ui/BaseButton.vue'
 import BaseInput from '@/components/ui/BaseInput.vue'
 import { useAccountStore } from '@/stores/account'
+import { useToastStore } from '@/stores/toast'
 import { useWxLoginStore } from '@/stores/wx-login'
 
 const props = defineProps<{
@@ -15,6 +16,7 @@ const emit = defineEmits(['close', 'saved'])
 
 const wxLoginStore = useWxLoginStore()
 const accountStore = useAccountStore()
+const toast = useToastStore()
 
 const QR_AUTO_REFRESH_MS = 110_000
 
@@ -63,7 +65,7 @@ async function handleAutoAddAccount(wxid: string, nickname?: string, avatar?: st
     if (result.success && result.code) {
       const name = accountName.value.trim() || nickname || `微信账号${Date.now()}`
 
-      await accountStore.addAccount({
+      const saved = await accountStore.addAccount({
         name,
         code: result.code,
         platform: 'wx',
@@ -72,6 +74,10 @@ async function handleAutoAddAccount(wxid: string, nickname?: string, avatar?: st
         avatar,
         wxSessionId: wxLoginStore.uuid,
       })
+      if (saved?.relogin)
+        toast.info('该微信已存在，已更新其登录凭据')
+      else if (saved?.duplicateName)
+        toast.info('已存在同名备注，已按新账号创建')
       emit('saved')
       close()
     }
