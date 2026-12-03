@@ -372,7 +372,41 @@ const activityCards = computed(() => {
       || right.window.startMs - left.window.startMs
   })
 })
-const filteredActivityCards = computed(() => activityCards.value.filter(card => card.status === activityStatusFilter.value))
+const liveDirectoryActivityIds = computed(() => {
+  const ids = new Set<number>()
+  for (const node of activityDirectoryActivities.value) {
+    const id = Number(node?.id)
+    if (id > 0)
+      ids.add(id)
+    const parentId = Number(node?.parentId)
+    if (parentId > 0)
+      ids.add(parentId)
+  }
+  const visitGroup = (node: ActivityDirectoryNode) => {
+    const id = Number(node?.id)
+    if (id > 0 && !node.error && (node.children?.length || node.payload))
+      ids.add(id)
+    for (const child of node.children || [])
+      visitGroup(child)
+  }
+  for (const group of activityDirectoryGroups.value)
+    visitGroup(group)
+  return ids
+})
+const filteredActivityCards = computed(() => activityCards.value.filter((card) => {
+  if (card.status !== activityStatusFilter.value)
+    return false
+  // 仅存在于全服 activity_windows 时间窗总表、但服务端并未在当前账号活动列表（reply.groups）
+  // 下发动态节点的未适配条目（例如开启新田园 2026092200），在小程序中并无入口，不展示在「进行中」。
+  if (card.status === 'active' && !card.permanent && !card.adaptedKey && liveDirectoryActivityIds.value.size > 0) {
+    const hasLiveNode = card.activityIds.some(id => liveDirectoryActivityIds.value.has(Number(id)))
+    const hasPreview = ACTIVITY_CLIENT_PREVIEWS.some(item => item.title === card.title
+      || item.ids.some(id => card.activityIds.includes(id)))
+    if (!hasLiveNode && !hasPreview)
+      return false
+  }
+  return true
+}))
 const selectedActivityCard = computed(() => activityCards.value.find(card => card.key === selectedActivity.value) || null)
 const selectedActivityClientPreview = computed(() => {
   const card = selectedActivityCard.value

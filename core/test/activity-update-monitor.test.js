@@ -121,3 +121,29 @@ test('读取历史缓存报告时自动剔除已过期和已登记活动的待�
   assert.deepEqual(allCleared.unknownActivityIds, []);
   assert.equal(allCleared.status, 'up-to-date');
 });
+
+test('仅出现在全服 activityWindows、但未在在线活动组下发的条目（如开启新田园 2026092200）不触发待适配提醒', () => {
+  const nowSec = Math.floor(Date.parse('2026-12-04T00:35:00+08:00') / 1000);
+  const cached = {
+    source: null,
+    status: 'update-found',
+    unknownActivityIds: [2026092200],
+    online: {
+      available: true,
+      unknownActivityIds: [2026092200],
+      activities: [
+        { id: 2026111707, title: '以薯换福', endTime: nowSec + 86400 * 5 },
+      ],
+      activityWindows: [
+        { id: 2026092200, title: '开启新田园', startTime: nowSec - 86400 * 30, endTime: nowSec + 86400 * 3650 },
+        { id: 2026111707, title: '以薯换福', startTime: nowSec - 86400 * 8, endTime: nowSec + 86400 * 5 },
+      ],
+      groups: [],
+    },
+  };
+
+  const pruned = pruneReportUnknownActivities(cached, [2026111707], nowSec);
+  assert.deepEqual(pruned.unknownActivityIds, []);
+  assert.deepEqual(pruned.online.unknownActivityIds, []);
+  assert.equal(pruned.status, 'up-to-date');
+});

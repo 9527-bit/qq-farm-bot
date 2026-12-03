@@ -122,8 +122,10 @@ function registerAdminActivityUpdateRoutes({ app, provider, requireAdminToken })
     const nowSec = Math.floor(Date.now() / 1000);
     const endTimeById = collectActivityEndTimes({ activities, activityWindows });
     const known = new Set((knownIds || []).map(Number));
+    // 只以服务端实际下发给账号的活动组（reply.groups）作为待适配来源；
+    // activity_windows 是全服时间窗总表，包含新手/隐藏/小程序无入口条目（如开启新田园 2026092200），
+    // 不能直接当作“发现未适配活动”触发红点提醒。
     const unknown = findUnknownActivities(activities, knownIds, { nowSec, endTimeById });
-    const unknownWindows = findUnknownActivities(activityWindows, knownIds, { nowSec, endTimeById });
     const groups = [];
     for (const item of unknown.slice(0, 20)) {
       try {
@@ -178,7 +180,6 @@ function registerAdminActivityUpdateRoutes({ app, provider, requireAdminToken })
     const finalEndTimeById = collectActivityEndTimes({ activities, activityWindows, groups });
     const unknownIds = [...new Set([
       ...unknown.map(item => Number(item.id)),
-      ...unknownWindows.map(item => Number(item.id)),
       ...activeProbeRoots.map(item => Number(item.id)),
     ])].filter((id) => {
       if (known.has(id)) return false;

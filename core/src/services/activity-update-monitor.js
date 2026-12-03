@@ -76,12 +76,33 @@ function collectOnlineEndTimes(online) {
   return endTimeById;
 }
 
+function collectLiveActivityIds(online) {
+  const liveIds = new Set();
+  if (!online || typeof online !== 'object') return liveIds;
+  for (const item of online.activities || []) {
+    const id = Number(item?.id);
+    if (Number.isFinite(id) && id > 0) liveIds.add(id);
+  }
+  const visitGroup = (node) => {
+    if (!node || typeof node !== 'object') return;
+    const id = Number(node.id);
+    const hasDetails = Boolean(node.children?.length || node.payload || node.discoverySource === 'GetGroup probe');
+    if (Number.isFinite(id) && id > 0 && hasDetails) liveIds.add(id);
+    for (const child of node.children || []) visitGroup(child);
+  };
+  for (const group of online.groups || []) visitGroup(group);
+  return liveIds;
+}
+
 function filterActiveUnknownIds(ids, online, knownIds = [], nowSec = Math.floor(Date.now() / 1000)) {
   const known = new Set((knownIds || []).map(Number));
   const endTimeById = collectOnlineEndTimes(online);
+  const liveIds = collectLiveActivityIds(online);
+  const hasLiveSnapshot = liveIds.size > 0;
   return [...new Set((ids || []).map(Number))]
     .filter((id) => {
       if (!Number.isFinite(id) || id <= 0 || known.has(id)) return false;
+      if (hasLiveSnapshot && !liveIds.has(id)) return false;
       const endTime = endTimeById.get(id) || 0;
       return !(endTime >= MIN_EPOCH_TIMESTAMP_SEC && endTime < nowSec);
     })

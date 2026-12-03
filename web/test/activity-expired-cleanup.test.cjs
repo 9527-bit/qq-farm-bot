@@ -19,4 +19,5 @@ test('Activity view skips live Muge RPC when ended, suppresses unavailable banne
   assert.match(activity, /活动数据暂不可用\|尚未开始或已经结束/)
   assert.match(activity, /const directoryMuge = source\.find/)
   assert.match(activity, /pending:\s*status !== 'ended' && !adapted/)
+  assert.match(activity, /liveDirectoryActivityIds/)
 })
