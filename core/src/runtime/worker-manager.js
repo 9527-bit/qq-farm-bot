@@ -684,8 +684,10 @@ function createWorkerManager(deps) {
                 if (error) {
                     const errObj = new Error(error);
                     if (errorMeta && typeof errorMeta === 'object') {
+                        if (errorMeta.name) errObj.name = String(errorMeta.name);
                         if (errorMeta.code) errObj.code = String(errorMeta.code);
                         if (errorMeta.serverCode) errObj.serverCode = Number(errorMeta.serverCode) || 0;
+                        if (errorMeta.errorMessage) errObj.errorMessage = String(errorMeta.errorMessage);
                         if (errorMeta.outcomeUnknown) errObj.outcomeUnknown = true;
                     }
                     pending.reject(errObj);

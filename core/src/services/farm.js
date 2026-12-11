@@ -3,7 +3,7 @@
  * 统一导出所有子模块的公开 API
  */
 const farmApi = require('./farm-api');
-const { getCurrentPhase, buildLandMap, getDisplayLandContext, isOccupiedSlaveLand, getLandsDetail } = require('./farm-land-analyzer');
+const { getCurrentPhase, buildLandMap, getDisplayLandContext, isOccupiedSlaveLand, getLandsDetail, selectRemovableLandIds } = require('./farm-land-analyzer');
 const { runFertilizerByConfig } = require('./farm-fertilizer');
 const { getAvailableSeeds } = require('./planting-service');
 const { checkFarm, startFarmCheckLoop, stopFarmCheckLoop, refreshFarmCheckLoop, runFarmOperation } = require('./farming-orchestrator');
@@ -19,6 +19,7 @@ module.exports = {
   // 土地分析
   getCurrentPhase,
   getLandsDetail,
+  selectRemovableLandIds,
   buildLandMap,
   getDisplayLandContext,
   isOccupiedSlaveLand,

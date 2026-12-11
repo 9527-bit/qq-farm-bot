@@ -603,6 +603,27 @@ async function getLandsDetail() {
   }
 }
 
+/**
+ * 筛选可手动一键铲除的土地主地块 ID（跳过未解锁、空地与 2x2 从属地块）
+ * @param {Array} lands - getLandsDetail 返回的土地列表
+ * @returns {number[]} 去重后的主地块 ID 列表
+ */
+function selectRemovableLandIds(lands) {
+  const result = [];
+  const seen = new Set();
+  for (const land of (Array.isArray(lands) ? lands : [])) {
+    if (!land || !land.unlocked) continue;
+    if (land.status === 'empty' || land.status === 'locked') continue;
+    if (land.occupiedByMaster) continue;
+    const landId = toNum(land.id);
+    if (landId > 0 && !seen.has(landId)) {
+      seen.add(landId);
+      result.push(landId);
+    }
+  }
+  return result;
+}
+
 module.exports = {
   getCurrentPhase,
   convertServerPhaseToClient,
@@ -613,5 +634,6 @@ module.exports = {
   analyzeLands,
   resolveRemovableHarvestedLands,
   getQixiDewStatus,
-  getLandsDetail
+  getLandsDetail,
+  selectRemovableLandIds
 };

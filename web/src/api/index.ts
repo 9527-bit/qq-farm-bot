@@ -1,6 +1,7 @@
 import { useStorage } from '@vueuse/core'
 import axios from 'axios'
 import { useToastStore } from '@/stores/toast'
+import { resolveApiErrorToastMessage } from '@/utils/api-error'
 
 const tokenRef = useStorage('admin_token', '')
 const accountIdRef = useStorage('current_account_id', '')
@@ -50,15 +51,11 @@ api.interceptors.response.use((response) => {
         toast.warning('登录已过期，请重新登录')
       }
     }
-    else if (error.response.status >= 500) {
-      const backendError = String(error.response.data?.error || error.response.data?.message || '')
-      if (backendError === '账号未运行' || backendError === 'API Timeout' || backendError === 'Request Timeout') {
-        return Promise.reject(error)
-      }
-      toast.error(`服务器错误 ${error.response.status} ${error.response.statusText}`)
-    }
     else {
-      toast.error('请求失败，请联系管理员')
+      const toastMessage = resolveApiErrorToastMessage(error)
+      if (!toastMessage)
+        return Promise.reject(error)
+      toast.error(toastMessage)
     }
   }
   else if (error.request) {

@@ -93,19 +93,40 @@ function createAdminRouteHelpers({ store, userStore, logger, getProvider }) {
     return message === '账号未运行' || message === 'API Timeout';
   }
 
+  function isGatewayBusinessError(err) {
+    if (!err || typeof err !== 'object') return false;
+    if (err.name === 'GatewayError') return true;
+    const message = String(err.message || '');
+    return /^gamepb\.[\w.]+\s*错误:\s*code=-?\d+/.test(message);
+  }
+
   function sendProviderError(res, err) {
     if (res.headersSent || res.writableEnded || res.destroyed || res.locals?.requestTimedOut)
       return;
 
+    const message = String((err && err.message) || '接口调用失败');
     if (isExpectedProviderError(err)) {
       return res.json({
         ok: false,
-        error: err.message,
+        error: message,
+      });
+    }
+    if (isGatewayBusinessError(err)) {
+      if (logger && typeof logger.warn === 'function') {
+        logger.warn('游戏网关返回业务错误', {
+          error: message,
+          ...(err.code ? { code: String(err.code) } : {}),
+          ...(err.errorMessage ? { errorMessage: String(err.errorMessage) } : {}),
+        });
+      }
+    } else if (logger && typeof logger.error === 'function') {
+      logger.error('接口调用失败', {
+        error: message,
       });
     }
     return res.status(500).json({
       ok: false,
-      error: err.message,
+      error: message,
     });
   }
 

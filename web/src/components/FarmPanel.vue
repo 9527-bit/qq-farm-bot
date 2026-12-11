@@ -45,6 +45,9 @@ async function executeOperate() {
   confirmVisible.value = false
   operating.value = true
   try {
+    const targetLandId = config.land
+      ? Number(config.land.occupiedByMaster && config.land.masterLandId ? config.land.masterLandId : config.land.id)
+      : 0
     if (config.opType) {
       await farmStore.operate(currentAccountId.value, config.opType)
     }
@@ -52,11 +55,14 @@ async function executeOperate() {
       await farmStore.removeAllPlants(currentAccountId.value)
     }
     else if (config.landAction === 'fertilize') {
-      await farmStore.fertilizeLand(currentAccountId.value, Number(config.land.id))
+      await farmStore.fertilizeLand(currentAccountId.value, targetLandId)
     }
     else if (config.landAction === 'remove') {
-      await farmStore.removePlant(currentAccountId.value, Number(config.land.id))
+      await farmStore.removePlant(currentAccountId.value, targetLandId)
     }
+  }
+  catch {
+    // 错误提示已由请求拦截器统一展示，避免冒泡触发重复的全局应用错误弹窗
   }
   finally {
     operating.value = false

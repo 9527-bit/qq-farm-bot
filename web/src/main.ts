@@ -47,6 +47,8 @@ if (theme) {
 const toast = useToastStore()
 
 app.config.errorHandler = (err: any, _instance, info) => {
+  if (err && typeof err === 'object' && 'isAxiosError' in err)
+    return
   console.error('全局 Vue 错误:', err, info)
   const message = err.message || String(err)
   if (message.includes('ResizeObserver loop'))

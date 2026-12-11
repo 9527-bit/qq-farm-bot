@@ -24,6 +24,7 @@ const {
     stopFarmCheckLoop,
     refreshFarmCheckLoop,
     getLandsDetail,
+    selectRemovableLandIds,
     getAvailableSeeds,
     runFarmOperation,
     runFertilizerByConfig,
@@ -1759,10 +1760,13 @@ function onReconnectFailed(info) {
 
 function buildApiErrorMeta(err) {
     if (!err || typeof err !== 'object') return null;
-    if (!err.code && !err.serverCode && !err.outcomeUnknown) return null;
+    const isGatewayError = err.name === 'GatewayError';
+    if (!err.code && !err.serverCode && !err.outcomeUnknown && !isGatewayError && !err.errorMessage) return null;
     return {
+        ...(isGatewayError ? { name: 'GatewayError' } : {}),
         code: err.code ? String(err.code) : '',
         serverCode: Number(err.serverCode) || 0,
+        ...(err.errorMessage ? { errorMessage: String(err.errorMessage) } : {}),
         outcomeUnknown: Boolean(err.outcomeUnknown),
     };
 }
@@ -2228,25 +2232,40 @@ async function executeApiCall(msg) {
                 if (!landId) {
                     error = '无效的土地ID';
                 } else {
-                    result = await removePlant([landId]);
+                    try {
+                        result = await removePlant([landId]);
+                        log('铲除', `已铲除土地 ${landId} 上的作物`, {
+                            module: 'farm', event: '铲除', result: 'ok', landId
+                        });
+                    } catch (removeErr) {
+                        log('铲除', `土地 ${landId} 铲除失败: ${removeErr.message}`, {
+                            module: 'farm', event: '铲除', result: 'error', landId
+                        });
+                        throw removeErr;
+                    }
                 }
                 break;
             }
             case 'removeAllPlants': {
                 const landsDetail = await getLandsDetail();
                 const lands = landsDetail?.lands || [];
-                const occupiedLands = lands
-                    .filter(l => l && l.unlocked && l.status !== 'empty' && l.status !== 'locked')
-                    .map(l => l.id);
+                const occupiedLands = selectRemovableLandIds(lands);
 
                 if (occupiedLands.length === 0) {
                     result = { removed: 0, message: '没有可铲除的作物' };
                 } else {
-                    await removePlant(occupiedLands);
-                    log('铲除', `已铲除 ${  occupiedLands.length  } 块土地上的作物`, {
-                        module: 'farm', event: '一键铲除', result: 'ok', count: occupiedLands.length
-                    });
-                    result = { removed: occupiedLands.length };
+                    try {
+                        await removePlant(occupiedLands);
+                        log('铲除', `已铲除 ${occupiedLands.length} 块土地上的作物`, {
+                            module: 'farm', event: '一键铲除', result: 'ok', count: occupiedLands.length
+                        });
+                        result = { removed: occupiedLands.length };
+                    } catch (removeErr) {
+                        log('铲除', `一键铲除失败: ${removeErr.message}`, {
+                            module: 'farm', event: '一键铲除', result: 'error', count: occupiedLands.length
+                        });
+                        throw removeErr;
+                    }
                 }
                 break;
             }

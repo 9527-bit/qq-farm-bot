@@ -1,6 +1,6 @@
 const { sendMsgAsync, getUserState } = require('../utils/network');
 const { types, waitForProtoReady } = require('../utils/proto');
-const { toLong, sleep, log } = require('../utils/utils');
+const { toLong, sleep } = require('../utils/utils');
 
 /** 普通化肥 ID */
 const NORMAL_FERTILIZER_ID = 1011;
@@ -108,7 +108,11 @@ async function removePlant(landIds) {
     land_ids: landIds.map(id => toLong(id))
   })).finish();
   const { body } = await sendMsgAsync('gamepb.plantpb.PlantService', 'RemovePlant', payload);
-  return types.RemovePlantReply.decode(body);
+  const reply = types.RemovePlantReply.decode(body);
+  if (reply.operation_limits && onOperationLimitsUpdate) {
+    onOperationLimitsUpdate(reply.operation_limits);
+  }
+  return reply;
 }
 
 /** 升级土地 */
