@@ -15,6 +15,21 @@ const CURRENCY_NAMES = {
 // 商人可能在登录完成后才出现，不能只依赖登录时的一次检查。
 // 十分钟一次的只读查询可确保限时商品进入自动购买流程，同时避免过于频繁地请求。
 const AUTO_BUY_CHECK_INTERVAL_MS = 10 * 60 * 1000;
+const MYSTERY_SHOP_CACHE_TTL_MS = 15000;
+let mysteryShopCacheAt = 0;
+let mysteryShopCacheValue = null;
+let mysteryShopInflight = null;
+
+function resetMysteryShopCacheForTest() {
+  mysteryShopCacheAt = 0;
+  mysteryShopCacheValue = null;
+  mysteryShopInflight = null;
+}
+
+function invalidateMysteryShopCache() {
+  mysteryShopCacheAt = 0;
+  mysteryShopCacheValue = null;
+}
 
 function normalizeNPC(reply) {
   const npc = reply?.npc;
@@ -42,12 +57,37 @@ function normalizeNPC(reply) {
   };
 }
 
-async function getActiveMysteryShop() {
+async function readActiveMysteryShop() {
   const request = types.GetActiveMysteryNPCRequest.encode(
     types.GetActiveMysteryNPCRequest.create({})
   ).finish();
   const { body } = await sendMsgAsync(SERVICE, 'GetActiveNPC', request);
   return normalizeNPC(types.GetActiveMysteryNPCReply.decode(body));
+}
+
+async function getActiveMysteryShop(force = false) {
+  const now = Date.now();
+  if (!force && mysteryShopCacheValue && now - mysteryShopCacheAt < MYSTERY_SHOP_CACHE_TTL_MS) {
+    return mysteryShopCacheValue;
+  }
+  if (!force && mysteryShopInflight) return mysteryShopInflight;
+
+  const task = readActiveMysteryShop()
+    .then((value) => {
+      mysteryShopCacheAt = Date.now();
+      mysteryShopCacheValue = value;
+      return value;
+    })
+    .finally(() => {
+      if (mysteryShopInflight === task) mysteryShopInflight = null;
+    });
+  mysteryShopInflight = task;
+  try {
+    return await task;
+  } catch (err) {
+    if (mysteryShopInflight === task) mysteryShopInflight = null;
+    throw err;
+  }
 }
 
 async function buyMysteryShopGoods(npcId, offer = null, source = 'manual') {
@@ -59,6 +99,7 @@ async function buyMysteryShopGoods(npcId, offer = null, source = 'manual') {
   ).finish();
   const { body } = await sendMsgAsync(SERVICE, 'Buy', request);
   const reply = types.BuyMysteryShopReply.decode(body);
+  invalidateMysteryShopCache();
   const result = {
     reward: {
       itemId: toNum(reply?.reward?.item_id),
@@ -78,6 +119,7 @@ async function abandonMysteryShop() {
   ).finish();
   const { body } = await sendMsgAsync(SERVICE, 'Abandon', request);
   types.AbandonMysteryShopReply.decode(body);
+  invalidateMysteryShopCache();
   return { abandoned: true };
 }
 
@@ -96,7 +138,7 @@ async function checkAndAutoBuyMysteryShop() {
   if (automation.mystery_shop_auto_buy !== true) return { skipped: true, reason: 'disabled' };
 
   try {
-    const offer = await getActiveMysteryShop();
+    const offer = await getActiveMysteryShop(true);
     if (!offer.active) return { skipped: true, reason: 'inactive' };
     if (!isCurrencyAllowed(offer.currencyId, automation)) {
       log('商城', `神秘商人自动购买已跳过：未允许使用${offer.currencyName}`, {
@@ -121,7 +163,9 @@ async function checkAndAutoBuyMysteryShop() {
 
 module.exports = {
   AUTO_BUY_CHECK_INTERVAL_MS,
+  MYSTERY_SHOP_CACHE_TTL_MS,
   getActiveMysteryShop,
+  resetMysteryShopCacheForTest,
   buyMysteryShopGoods,
   abandonMysteryShop,
   checkAndAutoBuyMysteryShop,

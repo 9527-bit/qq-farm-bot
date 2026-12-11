@@ -183,6 +183,8 @@ const fertilizerOrganic = computed(() => dashboardItems.value.find((item: any) =
 const nextFarmCheck = ref('--:--:--')
 const nextHelpCheck = ref('--:--:--')
 const nextStealCheck = ref('--:--:--')
+const helpDisabled = ref(false)
+const stealDisabled = ref(false)
 const localUptime = ref(0)
 
 let localNextFarmRemainSec = 0
@@ -203,6 +205,8 @@ function resetDashboardState() {
   farmCountdownTotal.value = 1
   helpCountdownTotal.value = 1
   stealCountdownTotal.value = 1
+  helpDisabled.value = false
+  stealDisabled.value = false
   nextFarmCheck.value = '--:--:--'
   nextHelpCheck.value = '--:--:--'
   nextStealCheck.value = '--:--:--'
@@ -222,6 +226,10 @@ function getCountdownRingStyle(remain: number, total: number, color: string) {
   return {
     background: `conic-gradient(${color} ${progress}%, color-mix(in srgb, ${color} 14%, transparent) 0)`,
   }
+}
+
+function getDisabledRingStyle() {
+  return { background: 'conic-gradient(#9ca3af 0%, #e5e7eb 0)' }
 }
 
 const OP_META: Record<string, { label: string, icon: string, color: string }> = {
@@ -285,7 +293,10 @@ function updateCountdowns() {
     nextFarmCheck.value = '检查中...'
   }
 
-  if (localNextHelpRemainSec > 0) {
+  if (helpDisabled.value) {
+    nextHelpCheck.value = '已关闭'
+  }
+  else if (localNextHelpRemainSec > 0) {
     localNextHelpRemainSec--
     nextHelpCheck.value = formatDuration(localNextHelpRemainSec)
   }
@@ -293,7 +304,10 @@ function updateCountdowns() {
     nextHelpCheck.value = '检查中...'
   }
 
-  if (localNextStealRemainSec > 0) {
+  if (stealDisabled.value) {
+    nextStealCheck.value = '已关闭'
+  }
+  else if (localNextStealRemainSec > 0) {
     localNextStealRemainSec--
     nextStealCheck.value = formatDuration(localNextStealRemainSec)
   }
@@ -305,11 +319,17 @@ function updateCountdowns() {
 watch(status, (newVal) => {
   if (newVal?.nextChecks) {
     const farmRemainSec = newVal.nextChecks.farmRemainSec || 0
-    const helpRemainSec = newVal.nextChecks.helpRemainSec || 0
-    const stealRemainSec = newVal.nextChecks.stealRemainSec || 0
+    const helpRemainRaw = Number(newVal.nextChecks.helpRemainSec)
+    const stealRemainRaw = Number(newVal.nextChecks.stealRemainSec)
+    helpDisabled.value = newVal.nextChecks.helpDisabled === true || helpRemainRaw < 0
+    stealDisabled.value = newVal.nextChecks.stealDisabled === true || stealRemainRaw < 0
+    const helpRemainSec = helpDisabled.value ? 0 : Math.max(0, helpRemainRaw || 0)
+    const stealRemainSec = stealDisabled.value ? 0 : Math.max(0, stealRemainRaw || 0)
     syncCountdownTotal(farmCountdownTotal, farmRemainSec, localNextFarmRemainSec)
-    syncCountdownTotal(helpCountdownTotal, helpRemainSec, localNextHelpRemainSec)
-    syncCountdownTotal(stealCountdownTotal, stealRemainSec, localNextStealRemainSec)
+    if (!helpDisabled.value)
+      syncCountdownTotal(helpCountdownTotal, helpRemainSec, localNextHelpRemainSec)
+    if (!stealDisabled.value)
+      syncCountdownTotal(stealCountdownTotal, stealRemainSec, localNextStealRemainSec)
     localNextFarmRemainSec = farmRemainSec
     localNextHelpRemainSec = helpRemainSec
     localNextStealRemainSec = stealRemainSec
@@ -881,29 +901,31 @@ useIntervalFn(updateCountdowns, 1000)
             <div class="min-w-0 flex flex-col items-center text-center">
               <div
                 class="h-18 w-18 flex items-center justify-center rounded-full p-1"
-                :style="getCountdownRingStyle(localNextHelpRemainSec, helpCountdownTotal, '#3b82f6')"
+                :style="helpDisabled ? getDisabledRingStyle() : getCountdownRingStyle(localNextHelpRemainSec, helpCountdownTotal, '#3b82f6')"
               >
-                <div class="h-full w-full flex flex-col items-center justify-center rounded-full bg-white dark:bg-gray-800">
+                <div class="h-full w-full flex flex-col items-center justify-center rounded-full bg-white dark:bg-gray-800" :class="helpDisabled ? 'opacity-45' : ''">
                   <div class="i-carbon-user-multiple text-xl text-blue-500" />
                   <span class="mt-0.5 text-xs text-gray-500 dark:text-gray-400">帮助</span>
                 </div>
               </div>
-              <div class="mt-1.5 w-full truncate text-sm font-bold font-mono 2xl:text-base" :title="nextHelpCheck">
-                {{ nextHelpCheck }}
+              <div class="mt-1.5 w-full flex items-center justify-center gap-1 text-sm font-bold font-mono 2xl:text-base" :class="helpDisabled ? 'text-gray-400' : ''" :title="nextHelpCheck">
+                <div v-if="helpDisabled" class="i-carbon-power shrink-0 text-xs" />
+                <span class="truncate">{{ nextHelpCheck }}</span>
               </div>
             </div>
             <div class="min-w-0 flex flex-col items-center text-center">
               <div
                 class="h-18 w-18 flex items-center justify-center rounded-full p-1"
-                :style="getCountdownRingStyle(localNextStealRemainSec, stealCountdownTotal, '#f97316')"
+                :style="stealDisabled ? getDisabledRingStyle() : getCountdownRingStyle(localNextStealRemainSec, stealCountdownTotal, '#f97316')"
               >
-                <div class="h-full w-full flex flex-col items-center justify-center rounded-full bg-white dark:bg-gray-800">
+                <div class="h-full w-full flex flex-col items-center justify-center rounded-full bg-white dark:bg-gray-800" :class="stealDisabled ? 'opacity-45' : ''">
                   <div class="i-carbon-run text-xl text-orange-500" />
                   <span class="mt-0.5 text-xs text-gray-500 dark:text-gray-400">偷菜</span>
                 </div>
               </div>
-              <div class="mt-1.5 w-full truncate text-sm font-bold font-mono 2xl:text-base" :title="nextStealCheck">
-                {{ nextStealCheck }}
+              <div class="mt-1.5 w-full flex items-center justify-center gap-1 text-sm font-bold font-mono 2xl:text-base" :class="stealDisabled ? 'text-gray-400' : ''" :title="nextStealCheck">
+                <div v-if="stealDisabled" class="i-carbon-power shrink-0 text-xs" />
+                <span class="truncate">{{ nextStealCheck }}</span>
               </div>
             </div>
           </div>

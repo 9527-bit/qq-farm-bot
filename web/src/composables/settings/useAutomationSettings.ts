@@ -107,8 +107,18 @@ const defaultAutomation = {
   mystery_shop_allow_gold: true,
   mystery_shop_allow_coupon: false,
   mystery_shop_allow_gold_bean: false,
+  rare_shop_auto_refresh: false,
+  rare_shop_allow_gold: true,
+  rare_shop_allow_diamond: false,
+  rare_shop_purchase_notify: false,
+  close_friend_auto_enabled: false,
+  close_friend_auto_interval_minutes: 30,
+  close_friend_auto_place_item: true,
+  close_friend_auto_claim_reward: true,
+  close_friend_auto_gids: [] as number[],
   fertilizer: 'none',
   skip_own_weed_bug: false,
+  skip_auto_social_cleanup: false,
   fertilizer_multi_season: false,
   fertilizer_land_types: [...allFertilizerLandTypes],
   fertilizer_smart_seconds: 300,
@@ -146,6 +156,8 @@ export function useAutomationSettings({
     fertilizerBuyCheckIntervalMinutes: 30,
     goldenBugKeepCount: 0,
     goldenBugRoundLimit: 24,
+    stealBlacklist: [] as number[],
+    stealMatureDelayMinutes: 0,
   })
 
   const localAutoCodeRefresh = ref({
@@ -201,6 +213,7 @@ export function useAutomationSettings({
 
       localAutomationSettings.value.automation.fertilizer_land_types = normalizeFertilizerLandTypes(localAutomationSettings.value.automation.fertilizer_land_types)
       localAutomationSettings.value.automation.qixi_friend_priority = normalizeQixiFriendPriority(localAutomationSettings.value.automation.qixi_friend_priority)
+      localAutomationSettings.value.automation.close_friend_auto_gids = normalizeQixiFriendPriority(localAutomationSettings.value.automation.close_friend_auto_gids)
       if (localAutomationSettings.value.automation.fertilizer_smart_seconds === undefined) {
         localAutomationSettings.value.automation.fertilizer_smart_seconds = 300
       }
@@ -212,6 +225,8 @@ export function useAutomationSettings({
       localAutomationSettings.value.fertilizerBuyCheckIntervalMinutes = settings.value.fertilizerBuyCheckIntervalMinutes ?? 30
       localAutomationSettings.value.goldenBugKeepCount = settings.value.goldenBugKeepCount ?? 0
       localAutomationSettings.value.goldenBugRoundLimit = settings.value.goldenBugRoundLimit ?? 24
+      localAutomationSettings.value.stealBlacklist = Array.isArray(settings.value.stealBlacklist) ? [...settings.value.stealBlacklist] : []
+      localAutomationSettings.value.stealMatureDelayMinutes = Number(settings.value.stealMatureDelayMinutes) || 0
       localAutoCodeRefresh.value = {
         enabled: settings.value.autoCodeRefresh?.enabled === true,
         intervalMinutes: normalizeAutoCodeRefreshInterval(settings.value.autoCodeRefresh?.intervalMinutes),
@@ -240,6 +255,11 @@ export function useAutomationSettings({
     try {
       localAutoCodeRefresh.value.intervalMinutes = normalizeAutoCodeRefreshInterval(localAutoCodeRefresh.value.intervalMinutes)
       localAutomationSettings.value.automation.qixi_friend_priority = normalizeQixiFriendPriority(localAutomationSettings.value.automation.qixi_friend_priority)
+      localAutomationSettings.value.automation.close_friend_auto_gids = normalizeQixiFriendPriority(localAutomationSettings.value.automation.close_friend_auto_gids)
+      const stealDelayMin = Number(localAutomationSettings.value.stealMatureDelayMinutes)
+      localAutomationSettings.value.stealMatureDelayMinutes = Number.isFinite(stealDelayMin)
+        ? Math.max(0, Math.min(1440, Math.floor(stealDelayMin)))
+        : 0
       const fullSettings = {
         ...settings.value,
         automation: localAutomationSettings.value.automation,
@@ -252,6 +272,7 @@ export function useAutomationSettings({
         fertilizerBuyCheckIntervalMinutes: localAutomationSettings.value.fertilizerBuyCheckIntervalMinutes,
         goldenBugKeepCount: localAutomationSettings.value.goldenBugKeepCount,
         goldenBugRoundLimit: localAutomationSettings.value.goldenBugRoundLimit,
+        stealMatureDelayMinutes: localAutomationSettings.value.stealMatureDelayMinutes,
       }
       const res = await settingStore.saveSettings(accountId, fullSettings)
       if (res.ok) {

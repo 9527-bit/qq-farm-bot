@@ -294,6 +294,25 @@ function createDataProvider(deps) {
         getMysteryShop: (ref) => callWorkerApi(resolveAccountId(ref), 'getMysteryShop'),
         buyMysteryShopGoods: (ref, npcId) => callWorkerApi(resolveAccountId(ref), 'buyMysteryShopGoods', npcId),
         abandonMysteryShop: (ref) => callWorkerApi(resolveAccountId(ref), 'abandonMysteryShop'),
+        getRareShop: (ref) => callWorkerApi(resolveAccountId(ref), 'getRareShop'),
+        refreshRareShop: (ref) => callWorkerApi(resolveAccountId(ref), 'refreshRareShop'),
+        purchaseRareShop: (ref, index, count, expected) => callWorkerApi(resolveAccountId(ref), 'purchaseRareShop', index, count, expected),
+
+        // ========== Close Friend & Farm Interaction Placement ==========
+        getCloseFriendOverview: (ref, force = false) => callWorkerApi(resolveAccountId(ref), 'getCloseFriendOverview', Boolean(force)),
+        applyCloseFriend: (ref, gid, relationType) => callWorkerApi(resolveAccountId(ref), 'applyCloseFriend', gid, relationType),
+        acceptCloseFriend: (ref, gid) => callWorkerApi(resolveAccountId(ref), 'acceptCloseFriend', gid),
+        rejectCloseFriend: (ref, gid) => callWorkerApi(resolveAccountId(ref), 'rejectCloseFriend', gid),
+        dissolveCloseFriend: (ref, gid) => callWorkerApi(resolveAccountId(ref), 'dissolveCloseFriend', gid),
+        setCloseFriendRemark: (ref, gid, remark) => callWorkerApi(resolveAccountId(ref), 'setCloseFriendRemark', gid, remark),
+        claimCloseFriendReward: (ref, gid, eventType) => callWorkerApi(resolveAccountId(ref), 'claimCloseFriendReward', gid, eventType),
+        markCloseFriendInteractionsViewed: (ref, page) => callWorkerApi(resolveAccountId(ref), 'markCloseFriendInteractionsViewed', page),
+        markCloseFriendApplicationsViewed: (ref, gids) => callWorkerApi(resolveAccountId(ref), 'markCloseFriendApplicationsViewed', gids),
+        getSelfInteractionItems: (ref) => callWorkerApi(resolveAccountId(ref), 'getSelfInteractionItems'),
+        useSelfFarmPlacementItem: (ref, itemId, options) => callWorkerApi(resolveAccountId(ref), 'useSelfFarmPlacementItem', itemId, options || {}),
+        cleanOwnFarmPlacementItems: (ref, itemId = 0) => callWorkerApi(resolveAccountId(ref), 'cleanOwnFarmPlacementItems', itemId),
+        getFriendInteractionItems: (ref) => callWorkerApi(resolveAccountId(ref), 'getFriendInteractionItems'),
+        useFriendFarmInteractionItem: (ref, friendGid, itemId) => callWorkerApi(resolveAccountId(ref), 'useFriendFarmInteractionItem', friendGid, itemId),
 
         // ========== Activity ==========
         getActivityShop: (ref) => callWorkerApi(resolveAccountId(ref), 'getActivityShop'),
@@ -333,6 +352,7 @@ function createDataProvider(deps) {
         claimSeasonPassportRewards: (ref) => callWorkerApi(resolveAccountId(ref), 'claimSeasonPassportRewards'),
         getSolarTermsInfo: (ref) => callWorkerApi(resolveAccountId(ref), 'getSolarTermsInfo'),
         claimSolarTermsReward: (ref, termId) => callWorkerApi(resolveAccountId(ref), 'claimSolarTermsReward', termId),
+        answerSolarTermQuiz: (ref, termId, optionIndex, expectedQuestion) => callWorkerApi(resolveAccountId(ref), 'answerSolarTermQuiz', termId, optionIndex, expectedQuestion),
         claimQingmeiSeeds: (ref) => callWorkerApi(resolveAccountId(ref), 'claimQingmeiSeeds'),
         brewAndSellQingmeiWine: (ref, options) => callWorkerApi(resolveAccountId(ref), 'brewAndSellQingmeiWine', options || {}),
 
@@ -376,6 +396,8 @@ function createDataProvider(deps) {
                 bagSeedPriority: s.bagSeedPriority,
                 bagSeedKnownIds: s.bagSeedKnownIds,
                 bagSeedFallbackStrategy: s.bagSeedFallbackStrategy,
+                stealBlacklist: s.stealBlacklist,
+                stealMatureDelayMinutes: s.stealMatureDelayMinutes,
             };
             store.applyConfigSnapshot(patch, { accountId: id });
             const rev = nextConfigRevision();
@@ -402,6 +424,8 @@ function createDataProvider(deps) {
                 autoAcceptFriendMinLevel: store.getAutoAcceptFriendMinLevel(id),
                 bagSeedPriority: store.getBagSeedPriority(id),
                 bagSeedFallbackStrategy: store.getBagSeedFallbackStrategy(id),
+                stealBlacklist: typeof store.getStealBlacklist === 'function' ? store.getStealBlacklist(id) : [],
+                stealMatureDelayMinutes: typeof store.getStealMatureDelayMinutes === 'function' ? store.getStealMatureDelayMinutes(id) : 0,
                 configRevision: rev
             };
         },

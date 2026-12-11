@@ -2593,16 +2593,19 @@ function solarStatusLabel(status) {
 
 function normalizeSolarTerm(rawBytes) {
   const entries = readProtoFields(rawBytes);
+  const id = getProtoNumber(entries, 1);
   const status = getProtoNumber(entries, 2);
   return {
-    id: getProtoNumber(entries, 1),
+    id,
     status,
     statusLabel: solarStatusLabel(status),
     claimable: status === 2,
+    claimed: status === 3,
     startTime: getProtoNumber(entries, 3),
     endTime: getProtoNumber(entries, 4),
     rewards: getProtoBytesAll(entries, 5).map(parseActivityItemMessage).filter(Boolean),
-    title: getProtoString(entries, 6, '') || solarTermNames.get(getProtoNumber(entries, 1)) || '节令赠礼',
+    // 节令名称以配置表为准，协议下发的 name 只作兜底补充
+    title: solarTermNames.get(id) || getProtoString(entries, 6, '') || '节令赠礼',
   };
 }
 
@@ -2669,8 +2672,97 @@ async function claimSeasonPassportRewards() {
   };
 }
 
+const solarQuizSkipLogged = new Set();
+
 async function getSolarTermsInfo() {
-  return normalizeSolarTermsInfo(await getSolarTermsRaw());
+  const info = normalizeSolarTermsInfo(await getSolarTermsRaw());
+  try {
+    const { getSolarCalendar } = require('./solar-calendar');
+    const { buildSolarTermV2Index, applySolarTermV2State } = require('./solar-term-state');
+    const { buildSolarQuizView } = require('./solar-term-quiz');
+    const calendar = await getSolarCalendar();
+    const v2Index = buildSolarTermV2Index(calendar?.events);
+    info.terms = (info.terms || []).map((term) => {
+      const calibrated = applySolarTermV2State(term, v2Index);
+      const v2Entry = v2Index.get(Number(term.id) || 0);
+      const quiz = v2Entry ? buildSolarQuizView(v2Entry.event) : null;
+      return {
+        ...calibrated,
+        quiz,
+      };
+    });
+    info.claimableCount = info.terms.filter(term => term.claimable).length;
+    info.currentTerm = info.terms.find(term => term.startTime <= info.nowTime && info.nowTime <= term.endTime) || info.currentTerm;
+  } catch {
+    // V2 日历暂不可用时保留 V1 原判，不猜测状态
+  }
+  return info;
+}
+
+async function answerSolarTermQuiz(termId = 0, optionIndex = -1, expectedQuestion = '') {
+  const { normalizeSolarAnswerInput } = require('./solar-term-quiz');
+  const { operateSolarCalendar } = require('./solar-calendar');
+  const normalized = normalizeSolarAnswerInput({ termId, optionIndex, expectedQuestion });
+  if (!normalized.ok) {
+    throw new Error(normalized.reason || '答题参数无效');
+  }
+
+  const outcome = await operateSolarCalendar('answer', {
+    id: normalized.termId,
+    optionIndex: normalized.optionIndex,
+    expectedQuestion: normalized.expectedQuestion,
+  });
+  const after = await getSolarTermsInfo().catch(() => null);
+
+  activityLogger.info('节令小札答题提交完成', {
+    event: 'solar_terms_answer',
+    termId: normalized.termId,
+    correct: !!outcome.correct,
+    rewardCount: (outcome.rewards || []).length,
+  });
+
+  return {
+    ok: true,
+    termId: normalized.termId,
+    correct: !!outcome.correct,
+    rewards: outcome.rewards || [],
+    solarTerms: after,
+    refreshRequired: !!outcome.refreshRequired,
+  };
+}
+
+async function runSolarTermsQuizAutoTick() {
+  const { getSolarCalendar, operateSolarCalendar } = require('./solar-calendar');
+  const { pickSolarQuizTargets } = require('./solar-term-quiz');
+  const calendar = await getSolarCalendar();
+  const { targets, skipped } = pickSolarQuizTargets(calendar?.events);
+  const results = [];
+
+  for (const item of skipped) {
+    const key = `${item.id}:${item.reason}`;
+    if (!solarQuizSkipLogged.has(key)) {
+      solarQuizSkipLogged.add(key);
+      activityLogger.warn(`节令小札自动答题跳过（${item.name}）：${item.reason}`, {
+        event: 'solar_terms_auto_answer_skip',
+        termId: Number(item.id) || 0,
+        reason: item.reason,
+      });
+    }
+  }
+
+  for (const target of targets) {
+    try {
+      const outcome = await operateSolarCalendar('answer', {
+        id: target.id,
+        optionIndex: target.optionIndex,
+        expectedQuestion: target.question,
+      });
+      results.push({ id: target.id, name: target.name, correct: !!outcome.correct, rewards: outcome.rewards || [] });
+    } catch (err) {
+      results.push({ id: target.id, name: target.name, error: err.message });
+    }
+  }
+  return { targets, skipped, results };
 }
 
 async function claimSolarTermsReward(termId = 0) {
@@ -3449,6 +3541,8 @@ module.exports = {
   claimSeasonPassportRewards,
   getSolarTermsInfo,
   claimSolarTermsReward,
+  answerSolarTermQuiz,
+  runSolarTermsQuizAutoTick,
   exchangeHeluShopItem,
   drawHeluGiftLotus,
   buyNanguaShopItem,

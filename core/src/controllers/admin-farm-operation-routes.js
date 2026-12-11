@@ -110,6 +110,60 @@ function registerAdminFarmOperationRoutes({
       sendProviderError(res, error);
     }
   });
+
+  app.get("/api/farm/interaction-items", async (req, res) => {
+    const accountId = requireAccountAccess({
+      req,
+      res,
+      getAccountIdFromRequest,
+      canAccessAccount,
+    });
+    if (!accountId) return;
+
+    try {
+      const data = await provider.getSelfInteractionItems(accountId);
+      res.json({ ok: true, data });
+    } catch (error) {
+      sendProviderError(res, error);
+    }
+  });
+
+  app.post("/api/farm/interaction-items/use-farm", async (req, res) => {
+    const accountId = requireAccountAccess({
+      req,
+      res,
+      getAccountIdFromRequest,
+      canAccessAccount,
+    });
+    if (!accountId) return;
+
+    try {
+      const data = await provider.useSelfFarmPlacementItem(accountId, req.body?.itemId, {
+        cleanExisting: req.body?.cleanExisting === true,
+        autoRetryAfterClean: req.body?.autoRetryAfterClean !== false,
+      });
+      res.json({ ok: true, data });
+    } catch (error) {
+      sendProviderError(res, error);
+    }
+  });
+
+  app.post("/api/farm/interaction-items/clean-farm", async (req, res) => {
+    const accountId = requireAccountAccess({
+      req,
+      res,
+      getAccountIdFromRequest,
+      canAccessAccount,
+    });
+    if (!accountId) return;
+
+    try {
+      const data = await provider.cleanOwnFarmPlacementItems(accountId, req.body?.itemId ?? 0);
+      res.json({ ok: true, data });
+    } catch (error) {
+      sendProviderError(res, error);
+    }
+  });
 }
 
 module.exports = { registerAdminFarmOperationRoutes };

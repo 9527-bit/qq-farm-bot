@@ -586,9 +586,17 @@ function getPlantImageByPhase(plantId, phase) {
         || (seedId > 20000 ? `Crop_${seedId - 20000}` : `Plant_${plant.id}`)
     ).trim();
     const numericPhase = Number(phase) || 1;
-    const candidates = [assetName];
-    if (plant.id > 1120000) candidates.push(`Crop_${plant.id - 1120000}`);
-    else if (plant.id > 1020000) candidates.push(`Crop_${plant.id - 1020000}`);
+    const candidates = [];
+    if (plant.id >= 1120000) {
+        const baseCrop = `Crop_${plant.id - 1120000}`;
+        if (assetName) candidates.push(`gold/${assetName}`);
+        candidates.push(`gold/${baseCrop}`);
+        if (assetName) candidates.push(assetName);
+        candidates.push(baseCrop);
+    } else {
+        if (assetName) candidates.push(assetName);
+        if (plant.id > 1020000) candidates.push(`Crop_${plant.id - 1020000}`);
+    }
     for (const candidate of candidates) {
         if (!candidate) continue;
         const phases = plantPhaseImageMap.get(candidate);

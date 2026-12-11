@@ -53,6 +53,9 @@ async function loadProto() {
         getResourcePath('proto', 'careerpb.proto'),
         getResourcePath('proto', 'paypb.proto'),
         getResourcePath('proto', 'giftcode.proto'),
+        getResourcePath('proto', 'iaapb.proto'),
+        getResourcePath('proto', 'avatarframepb.proto'),
+        getResourcePath('proto', 'closefriendpb.proto'),
     ], { keepCase: true });
 
     for (const name of ['MilkTeaOperateRequest', 'MilkTeaOperateReply', 'MilkTeaGetGroupReply']) {
@@ -130,6 +133,16 @@ async function loadProto() {
     types.ShopInfoReply = root.lookupType('gamepb.shoppb.ShopInfoReply');
     types.BuyGoodsRequest = root.lookupType('gamepb.shoppb.BuyGoodsRequest');
     types.BuyGoodsReply = root.lookupType('gamepb.shoppb.BuyGoodsReply');
+    types.RefreshShopInfoRequest = root.lookupType('gamepb.shoppb.RefreshShopInfoRequest');
+    types.RefreshShopInfoReply = root.lookupType('gamepb.shoppb.RefreshShopInfoReply');
+    types.RefreshShopBuyRequest = root.lookupType('gamepb.shoppb.RefreshShopBuyRequest');
+    types.RefreshShopBuyReply = root.lookupType('gamepb.shoppb.RefreshShopBuyReply');
+    types.RefreshShopNotify = root.lookupType('gamepb.shoppb.RefreshShopNotify');
+    types.RefreshShopRefreshedNotify = root.lookupType('gamepb.shoppb.RefreshShopRefreshedNotify');
+    types.RequestAdRequest = root.lookupType('gamepb.iaapb.RequestAdRequest');
+    types.RequestAdReply = root.lookupType('gamepb.iaapb.RequestAdReply');
+    types.ReportAdRequest = root.lookupType('gamepb.iaapb.ReportAdRequest');
+    types.ReportAdReply = root.lookupType('gamepb.iaapb.ReportAdReply');
     types.GetMonthCardInfosRequest = root.lookupType('gamepb.mallpb.GetMonthCardInfosRequest');
     types.GetMonthCardInfosReply = root.lookupType('gamepb.mallpb.GetMonthCardInfosReply');
     types.ClaimMonthCardRewardRequest = root.lookupType('gamepb.mallpb.ClaimMonthCardRewardRequest');
@@ -266,6 +279,50 @@ async function loadProto() {
     types.RechargeInfoNotify = root.lookupType('gamepb.paypb.RechargeInfoNotify');
     types.GoodsUnlockNotify = root.lookupType('gamepb.shoppb.GoodsUnlockNotify');
     types.TaskInfoNotify = root.lookupType('gamepb.taskpb.TaskInfoNotify');
+
+    // 密友（CloseFriendService）
+    types.FarmSocialEventInfo = root.lookupType('gamepb.plantpb.FarmSocialEventInfo');
+    for (const name of [
+        'CheckIntimacyWeeklyLimitRequest',
+        'CheckIntimacyWeeklyLimitReply',
+        'CloseFriendStats',
+        'CloseFriend',
+        'GetCloseFriendsRequest',
+        'GetCloseFriendsReply',
+        'CloseFriendApplication',
+        'GetCloseFriendApplicationsRequest',
+        'GetCloseFriendApplicationsReply',
+        'CloseFriendCandidate',
+        'GetCloseFriendCandidatesRequest',
+        'GetCloseFriendCandidatesReply',
+        'CloseFriendRelationState',
+        'CloseFriendBrief',
+        'CloseFriendInteraction',
+        'GetCloseFriendInteractionsRequest',
+        'GetCloseFriendInteractionsReply',
+        'CloseFriendIntimacyChangeNotify',
+        'ApplyCloseFriendRequest',
+        'ApplyCloseFriendReply',
+        'AcceptCloseFriendRequest',
+        'AcceptCloseFriendReply',
+        'RejectCloseFriendRequest',
+        'RejectCloseFriendReply',
+        'DissolveCloseFriendRequest',
+        'DissolveCloseFriendReply',
+        'CloseFriendResult',
+        'ClaimCloseFriendRewardRequest',
+        'ClaimCloseFriendRewardReply',
+        'SetCloseFriendRemarkRequest',
+        'SetCloseFriendRemarkReply',
+        'MarkCloseFriendApplicationsViewedRequest',
+        'MarkCloseFriendApplicationsViewedReply',
+        'MarkCloseFriendCandidatesViewedRequest',
+        'MarkCloseFriendCandidatesViewedReply',
+        'MarkCloseFriendInteractionsViewedRequest',
+        'MarkCloseFriendInteractionsViewedReply',
+    ]) {
+        types[name] = root.lookupType(`gamepb.closefriendpb.${name}`);
+    }
 
     // 宠物
     types.ActivateDogRequest = root.lookupType('gamepb.dogpb.ActivateDogRequest');

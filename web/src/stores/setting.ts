@@ -65,6 +65,15 @@ export interface AutomationConfig {
   mystery_shop_allow_gold?: boolean
   mystery_shop_allow_coupon?: boolean
   mystery_shop_allow_gold_bean?: boolean
+  rare_shop_auto_refresh?: boolean
+  rare_shop_allow_gold?: boolean
+  rare_shop_allow_diamond?: boolean
+  rare_shop_purchase_notify?: boolean
+  close_friend_auto_enabled?: boolean
+  close_friend_auto_interval_minutes?: number
+  close_friend_auto_place_item?: boolean
+  close_friend_auto_claim_reward?: boolean
+  close_friend_auto_gids?: number[]
   fertilizer?: string
   fertilizer_multi_season?: boolean
   fertilizer_land_types?: string[]
@@ -76,6 +85,7 @@ export interface AutomationConfig {
   friend_help_exp_limit?: boolean
   golden_bug_clear?: boolean
   skip_own_weed_bug?: boolean
+  skip_auto_social_cleanup?: boolean
   yishu_claim_seed?: boolean
   yishu_share?: boolean
   yishu_auto_sell?: boolean
@@ -164,6 +174,8 @@ export interface SettingsState {
   fertilizerBuyCheckIntervalMinutes: number
   goldenBugKeepCount: number
   goldenBugRoundLimit: number
+  stealBlacklist: number[]
+  stealMatureDelayMinutes: number
 }
 
 function createDefaultOfflineReminder(): OfflineConfig {
@@ -231,6 +243,8 @@ export const useSettingStore = defineStore('setting', () => {
     fertilizerBuyCheckIntervalMinutes: 30,
     goldenBugKeepCount: 0,
     goldenBugRoundLimit: 24,
+    stealBlacklist: [],
+    stealMatureDelayMinutes: 0,
   })
   const loading = ref(false)
   let fetchRequestId = 0
@@ -264,6 +278,8 @@ export const useSettingStore = defineStore('setting', () => {
       fertilizerBuyCheckIntervalMinutes: 30,
       goldenBugKeepCount: 0,
       goldenBugRoundLimit: 24,
+      stealBlacklist: [],
+      stealMatureDelayMinutes: 0,
     }
     loading.value = false
   }
@@ -309,6 +325,8 @@ export const useSettingStore = defineStore('setting', () => {
         settings.value.bagSeedPriority = d.bagSeedPriority ?? []
         settings.value.bagSeedKnownIds = d.bagSeedKnownIds ?? []
         settings.value.bagSeedFallbackStrategy = d.bagSeedFallbackStrategy ?? 'level'
+        settings.value.stealBlacklist = Array.isArray(d.stealBlacklist) ? d.stealBlacklist : []
+        settings.value.stealMatureDelayMinutes = Number(d.stealMatureDelayMinutes) || 0
       }
     }
     finally {
@@ -341,6 +359,7 @@ export const useSettingStore = defineStore('setting', () => {
         fertilizerBuyCheckIntervalMinutes: newSettings.fertilizerBuyCheckIntervalMinutes ?? 30,
         goldenBugKeepCount: newSettings.goldenBugKeepCount ?? 0,
         goldenBugRoundLimit: newSettings.goldenBugRoundLimit ?? 24,
+        stealMatureDelayMinutes: Number(newSettings.stealMatureDelayMinutes) || 0,
       }
 
       await api.post('/api/settings/save', settingsPayload, {

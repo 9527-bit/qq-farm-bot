@@ -325,8 +325,11 @@ async function helpInsecticide(gid, landIds, checkExpLimit = false) {
   return reply;
 }
 
+const STEAL_GONE_CODE = 1001040;
+
 /**
  * Steal harvest from a friend's lands (bulk or single).
+ * 1001040 (果实已被摘走) 收敛为 { effect: 'gone', landIds: [], code: 1001040 } 而非上抛异常。
  */
 async function stealHarvest(gid, landIds) {
   const payload = types.HarvestRequest.encode(
@@ -336,21 +339,38 @@ async function stealHarvest(gid, landIds) {
       is_all: true,
     })
   ).finish();
-  const { body } = await sendMsgAsync(
-    'gamepb.plantpb.PlantService',
-    'Harvest',
-    payload
-  );
-  const reply = types.HarvestReply.decode(body);
-  updateOperationLimits(reply.operation_limits);
-  if (Array.isArray(reply.land) && reply.land.length > 0) {
-    networkEvents.emit('friendLandsObserved', {
-      gid: toNum(gid),
-      lands: reply.land,
-      source: 'harvest_reply',
-    });
+  try {
+    const { body } = await sendMsgAsync(
+      'gamepb.plantpb.PlantService',
+      'Harvest',
+      payload,
+      { expectedErrorCodes: [STEAL_GONE_CODE] }
+    );
+    const reply = types.HarvestReply.decode(body);
+    updateOperationLimits(reply.operation_limits);
+    if (Array.isArray(reply.land) && reply.land.length > 0) {
+      networkEvents.emit('friendLandsObserved', {
+        gid: toNum(gid),
+        lands: reply.land,
+        source: 'harvest_reply',
+      });
+    }
+    const replyLands = Array.isArray(reply.land) ? reply.land : [];
+    const requested = new Set((landIds || []).map(id => toNum(id)));
+    const confirmed = [...new Set(replyLands
+      .map(land => toNum(land && land.id))
+      .filter(id => id > 0 && requested.has(id)))];
+    return {
+      effect: 'confirmed',
+      landIds: confirmed.length > 0 ? confirmed : [...requested],
+      raw: reply,
+    };
+  } catch (err) {
+    if (err && (Number(err.code) === STEAL_GONE_CODE || String(err.message || '').includes(`code=${STEAL_GONE_CODE}`))) {
+      return { effect: 'gone', landIds: [], code: STEAL_GONE_CODE };
+    }
+    throw err;
   }
-  return reply;
 }
 
 /**

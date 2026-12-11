@@ -201,10 +201,16 @@ message FarmingRequest {
     repeated int64 clear_farm_social_item_ids = 5;
 }
 
+message FarmingSocialEventReward {
+    int64 item_id = 1;
+    repeated corepb.Item items = 2;
+}
+
 message FarmingReply {
     repeated LandInfo land = 1;
     repeated OperationLimit operation_limits = 2;
     repeated SocialItemResult social_rewards = 3;
+    repeated FarmingSocialEventReward social_event_rewards = 4;
 }
 
 // --- 除草 ---

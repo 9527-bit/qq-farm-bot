@@ -18,21 +18,38 @@ export interface Land {
   needWater?: boolean
   needWeed?: boolean
   needBug?: boolean
+  currentSeason?: number
+  totalSeason?: number
+  plantSize?: number
+  occupiedByMaster?: boolean
+  masterLandId?: number
   [key: string]: any
+}
+
+export interface FarmSocialEventDto {
+  itemId: string
+  itemName: string
+  visitorGid: string
+  occurredAt: string
+  expiresAt: string
+  cleanable: boolean
 }
 
 export const useFarmStore = defineStore('farm', () => {
   const lands = ref<Land[]>([])
+  const socialEvents = ref<FarmSocialEventDto[]>([])
   const seeds = ref<any[]>([])
   const summary = ref<any>({})
   const weather = ref<any>(null)
   const loading = ref(false)
+  const socialCleanupLoading = ref(false)
   const dogSkillGiftPendingCount = ref(0)
   const dogSkillGiftLoading = ref(false)
   const dogSkillGiftError = ref('')
 
   function clearFarmData() {
     lands.value = []
+    socialEvents.value = []
     seeds.value = []
     summary.value = {}
     weather.value = null
@@ -59,6 +76,7 @@ export const useFarmStore = defineStore('farm', () => {
         return
       if (data && data.ok) {
         lands.value = data.data.lands || []
+        socialEvents.value = Array.isArray(data.data.socialEvents) ? data.data.socialEvents : []
         summary.value = data.data.summary || {}
         weather.value = data.data.weather || null
       }
@@ -166,12 +184,32 @@ export const useFarmStore = defineStore('farm', () => {
     return data
   }
 
+  async function cleanOwnFarmPlacementItems(accountId: string, itemId = 0) {
+    if (!accountId)
+      return null
+    socialCleanupLoading.value = true
+    try {
+      const { data } = await api.post('/api/farm/interaction-items/clean-farm', { itemId }, {
+        headers: { 'x-account-id': accountId },
+      })
+      if (!data?.ok)
+        throw new Error(data?.error || '清理农场互动道具失败')
+      await fetchLands(accountId)
+      return data.data
+    }
+    finally {
+      socialCleanupLoading.value = false
+    }
+  }
+
   return {
     lands,
+    socialEvents,
     summary,
     weather,
     seeds,
     loading,
+    socialCleanupLoading,
     dogSkillGiftPendingCount,
     dogSkillGiftLoading,
     dogSkillGiftError,
@@ -184,5 +222,6 @@ export const useFarmStore = defineStore('farm', () => {
     fertilizeLand,
     removePlant,
     removeAllPlants,
+    cleanOwnFarmPlacementItems,
   }
 })

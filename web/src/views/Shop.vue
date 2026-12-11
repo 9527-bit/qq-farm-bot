@@ -9,6 +9,7 @@ import MallGoodsCard from '@/components/shop/MallGoodsCard.vue'
 import MysteryGoodsCard from '@/components/shop/MysteryGoodsCard.vue'
 import PetGoodsCard from '@/components/shop/PetGoodsCard.vue'
 import PurchaseQuantityModal from '@/components/shop/PurchaseQuantityModal.vue'
+import RareShopPanel from '@/components/shop/RareShopPanel.vue'
 import SeedGoodsCard from '@/components/shop/SeedGoodsCard.vue'
 import ShopAccountHeader from '@/components/shop/ShopAccountHeader.vue'
 import ShopEmptyState from '@/components/shop/ShopEmptyState.vue'
@@ -36,24 +37,27 @@ const {
   mallGoods,
   mysteryOffer,
   mysteryHistory,
+  rare,
   loading,
   petLoading,
   decorationLoading,
   mallLoading,
   mysteryLoading,
+  rareLoading,
   error,
   petError,
   decorationError,
   mallError,
   mysteryError,
+  rareError,
   userGoldBean,
   userDiamond,
 } = storeToRefs(shopStore)
 
-const tab = ref<'seed' | 'pet' | 'decoration' | 'mall' | 'mystery'>('seed')
+const tab = ref<'seed' | 'rare' | 'pet' | 'decoration' | 'mall' | 'mystery'>('seed')
 const ascending = ref(true)
 const FERTILIZER_MALL_GOODS_IDS = new Set([1002, 1003])
-const SHOP_TABS = new Set(['seed', 'pet', 'decoration', 'mall', 'mystery'])
+const SHOP_TABS = new Set(['seed', 'rare', 'pet', 'decoration', 'mall', 'mystery'])
 const mysteryAutoBuyEnabled = ref(false)
 const nowSeconds = ref(Math.floor(Date.now() / 1000))
 let mallExpiryTimer: ReturnType<typeof setInterval> | undefined
@@ -75,7 +79,7 @@ const quantityModal = ref({
 const currentLevel = computed(() => status.value?.status?.level || 0)
 const currentGold = computed(() => status.value?.status?.gold || 0)
 const currentCoupon = computed(() => status.value?.status?.coupon || 0)
-const isAnyLoading = computed(() => loading.value || petLoading.value || decorationLoading.value || mallLoading.value || mysteryLoading.value)
+const isAnyLoading = computed(() => loading.value || rareLoading.value || petLoading.value || decorationLoading.value || mallLoading.value || mysteryLoading.value)
 const mysteryBalance = computed(() => {
   if (mysteryOffer.value?.currencyId === 1002)
     return currentCoupon.value
@@ -128,6 +132,8 @@ const visibleMallGoods = computed(() => mallGoods.value.filter(item => !item.end
 const activeError = computed(() => {
   if (tab.value === 'seed')
     return error.value
+  if (tab.value === 'rare')
+    return rareError.value
   if (tab.value === 'pet')
     return petError.value
   if (tab.value === 'decoration')
@@ -139,6 +145,8 @@ const activeError = computed(() => {
 const activeIsEmpty = computed(() => {
   if (tab.value === 'seed')
     return sortedSeeds.value.length === 0
+  if (tab.value === 'rare')
+    return !rare.value?.goods?.length
   if (tab.value === 'pet')
     return pets.value.length === 0
   if (tab.value === 'decoration')
@@ -431,6 +439,10 @@ onUnmounted(() => {
 
       <div v-else-if="activeError && activeIsEmpty" class="rounded-lg bg-red-50 p-8 text-center text-sm text-red-600 dark:bg-red-900/20 dark:text-red-400">
         {{ activeError }}
+      </div>
+
+      <div v-else-if="tab === 'rare'">
+        <RareShopPanel />
       </div>
 
       <div v-else-if="tab === 'seed'" class="space-y-4">

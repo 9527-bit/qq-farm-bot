@@ -318,12 +318,22 @@ const DEFAULT_AUTOMATION = {
     mystery_shop_allow_gold: true,
     mystery_shop_allow_coupon: false,
     mystery_shop_allow_gold_bean: false,
+    rare_shop_auto_refresh: false,
+    rare_shop_allow_gold: true,
+    rare_shop_allow_diamond: false,
+    rare_shop_purchase_notify: false,
+    close_friend_auto_enabled: false,
+    close_friend_auto_interval_minutes: 30,
+    close_friend_auto_place_item: true,
+    close_friend_auto_claim_reward: true,
+    close_friend_auto_gids: [],
     sell: false,
     fertilizer: 'smart_normal',
     fertilizer_multi_season: true,
     fertilizer_land_types: [...DEFAULT_FERTILIZER_LAND_TYPES],
     fertilizer_smart_seconds: 300,
     skip_own_weed_bug: true,
+    skip_auto_social_cleanup: false,
     golden_bug_clear: true,
     // 以薯换福（2026-11-25 ~ 2026-12-09）：全部自动动作默认关闭，由用户主动开启。
     yishu_claim_seed: false,
@@ -497,6 +507,8 @@ const DEFAULT_ACCOUNT_CONFIG = {
     friendQuietHours: DEFAULT_QUIET_HOURS,
     knownFriendGids: [],
     friendBlacklist: [],
+    stealBlacklist: [],
+    stealMatureDelayMinutes: 0,
     ranchFriendBlacklist: [],
     plantBlacklist: DEFAULT_PLANT_BLACKLIST,
     fertilizerBuyOrganicCount: 1,
@@ -709,12 +721,21 @@ function cloneAccountConfig(config = DEFAULT_ACCOUNT_CONFIG) {
             auto[key] = normalizeFertilizerLandTypes(srcAuto[key], DEFAULT_FERTILIZER_LAND_TYPES);
             continue;
         }
+        if (key === 'close_friend_auto_gids') {
+            auto[key] = normalizeKnownFriendGids(srcAuto[key], []);
+            continue;
+        }
         if (srcAuto[key] !== undefined) {
             auto[key] = srcAuto[key];
         }
     }
 
     const friendBlacklist = Array.isArray(config.friendBlacklist) ? config.friendBlacklist : [];
+    const stealBlacklist = normalizeKnownFriendGids(config.stealBlacklist, []);
+    const stealMatureDelayRaw = Number(config.stealMatureDelayMinutes);
+    const stealMatureDelayMinutes = Number.isFinite(stealMatureDelayRaw)
+        ? Math.max(0, Math.min(1440, Math.floor(stealMatureDelayRaw)))
+        : 0;
     const ranchFriendBlacklist = Array.isArray(config.ranchFriendBlacklist) ? config.ranchFriendBlacklist : [];
     const knownFriendGids = normalizeKnownFriendGids(config.knownFriendGids);
     const plantBlacklist = Array.isArray(config.plantBlacklist) ? config.plantBlacklist : [];
@@ -735,6 +756,8 @@ function cloneAccountConfig(config = DEFAULT_ACCOUNT_CONFIG) {
         friendQuietHours: { ...config.friendQuietHours || DEFAULT_ACCOUNT_CONFIG.friendQuietHours },
         knownFriendGids,
         friendBlacklist: friendBlacklist.map(Number).filter(n => Number.isFinite(n) && n > 0),
+        stealBlacklist,
+        stealMatureDelayMinutes,
         ranchFriendBlacklist: [...new Set(ranchFriendBlacklist.map(Number).filter(n => Number.isFinite(n) && n > 0))],
         plantingStrategy: ALLOWED_PLANTING_STRATEGIES.includes(String(config.plantingStrategy || ''))
             ? String(config.plantingStrategy) : DEFAULT_ACCOUNT_CONFIG.plantingStrategy,
@@ -845,6 +868,13 @@ function normalizeAccountConfig(raw, fallbackConfig = accountFallbackConfig) {
                 cfg.automation[key] = Math.max(1, Math.min(10000, Number.parseInt(String(value), 10) || 1));
             } else if (key === 'yishu_sell_after_time') {
                 cfg.automation[key] = require('../config/yishu-sell-config').normalizeYishuSellAfterTime(value);
+            } else if (key === 'close_friend_auto_interval_minutes') {
+                const parsed = Number(value);
+                cfg.automation[key] = Number.isFinite(parsed) && parsed > 0
+                    ? Math.max(5, Math.min(1440, Math.floor(parsed)))
+                    : 30;
+            } else if (key === 'close_friend_auto_gids') {
+                cfg.automation[key] = normalizeKnownFriendGids(value, []);
             } else {
                 cfg.automation[key] = !!value;
             }
@@ -911,6 +941,15 @@ function normalizeAccountConfig(raw, fallbackConfig = accountFallbackConfig) {
     // 黑名单
     if (Array.isArray(input.friendBlacklist)) {
         cfg.friendBlacklist = input.friendBlacklist.map(Number).filter(n => Number.isFinite(n) && n > 0);
+    }
+    if (Array.isArray(input.stealBlacklist)) {
+        cfg.stealBlacklist = normalizeKnownFriendGids(input.stealBlacklist, []);
+    }
+    if (input.stealMatureDelayMinutes !== undefined && input.stealMatureDelayMinutes !== null) {
+        const parsed = Number(input.stealMatureDelayMinutes);
+        cfg.stealMatureDelayMinutes = Number.isFinite(parsed)
+            ? Math.max(0, Math.min(1440, Math.floor(parsed)))
+            : 0;
     }
     if (Array.isArray(input.ranchFriendBlacklist)) {
         cfg.ranchFriendBlacklist = [...new Set(input.ranchFriendBlacklist.map(Number).filter(n => Number.isFinite(n) && n > 0))];
@@ -1343,6 +1382,8 @@ function getConfigSnapshot(accountId) {
         friendQuietHours: { ...cfg.friendQuietHours },
         knownFriendGids: [...cfg.knownFriendGids || []],
         friendBlacklist: [...cfg.friendBlacklist || []],
+        stealBlacklist: [...cfg.stealBlacklist || []],
+        stealMatureDelayMinutes: Math.max(0, Math.min(1440, Math.floor(Number(cfg.stealMatureDelayMinutes) || 0))),
         ranchFriendBlacklist: [...cfg.ranchFriendBlacklist || []],
         plantBlacklist: [...cfg.plantBlacklist || []],
         fertilizerBuyOrganicCount: Math.max(0, Math.min(999, Number(cfg.fertilizerBuyOrganicCount) || 1)),
@@ -1392,6 +1433,13 @@ function applyConfigSnapshot(patch = {}, opts = {}) {
                 cfg.automation[key] = Math.max(1, Math.min(10000, Number.parseInt(String(value), 10) || 1));
             } else if (key === 'yishu_sell_after_time') {
                 cfg.automation[key] = require('../config/yishu-sell-config').normalizeYishuSellAfterTime(value);
+            } else if (key === 'close_friend_auto_interval_minutes') {
+                const parsed = Number(value);
+                cfg.automation[key] = Number.isFinite(parsed) && parsed > 0
+                    ? Math.max(5, Math.min(1440, Math.floor(parsed)))
+                    : 30;
+            } else if (key === 'close_friend_auto_gids') {
+                cfg.automation[key] = normalizeKnownFriendGids(value, []);
             } else {
                 cfg.automation[key] = !!value;
             }
@@ -1453,6 +1501,15 @@ function applyConfigSnapshot(patch = {}, opts = {}) {
     }
     if (Array.isArray(patch.friendBlacklist)) {
         cfg.friendBlacklist = patch.friendBlacklist.map(Number).filter(n => Number.isFinite(n) && n > 0);
+    }
+    if (Array.isArray(patch.stealBlacklist)) {
+        cfg.stealBlacklist = normalizeKnownFriendGids(patch.stealBlacklist, []);
+    }
+    if (patch.stealMatureDelayMinutes !== undefined && patch.stealMatureDelayMinutes !== null) {
+        const parsed = Number(patch.stealMatureDelayMinutes);
+        cfg.stealMatureDelayMinutes = Number.isFinite(parsed)
+            ? Math.max(0, Math.min(1440, Math.floor(parsed)))
+            : 0;
     }
     if (Array.isArray(patch.ranchFriendBlacklist)) {
         cfg.ranchFriendBlacklist = [...new Set(patch.ranchFriendBlacklist.map(Number).filter(n => Number.isFinite(n) && n > 0))];
@@ -1635,6 +1692,30 @@ function addFriendToBlacklist(accountId, gid) {
     if (blacklist.includes(targetGid)) return false;
     setFriendBlacklist(accountId, [...blacklist, targetGid]);
     return true;
+}
+
+function getStealBlacklist(accountId) {
+    return [...getAccountConfigSnapshot(accountId).stealBlacklist || []];
+}
+
+function setStealBlacklist(accountId, blacklist) {
+    const base = getAccountConfigSnapshot(accountId);
+    const cfg = normalizeAccountConfig(base, accountFallbackConfig);
+    cfg.stealBlacklist = normalizeKnownFriendGids(blacklist, []);
+    setAccountConfigSnapshot(accountId, cfg);
+    return [...cfg.stealBlacklist];
+}
+
+function getStealMatureDelayMinutes(accountId) {
+    const raw = Number(getAccountConfigSnapshot(accountId).stealMatureDelayMinutes);
+    return Number.isFinite(raw) ? Math.max(0, Math.min(1440, Math.floor(raw))) : 0;
+}
+
+function setStealMatureDelayMinutes(accountId, minutes) {
+    const parsed = Number(minutes);
+    const normalized = Number.isFinite(parsed) ? Math.max(0, Math.min(1440, Math.floor(parsed))) : 0;
+    const result = applyConfigSnapshot({ stealMatureDelayMinutes: normalized }, { accountId });
+    return result.stealMatureDelayMinutes;
 }
 
 function getRanchFriendBlacklist(accountId) {
@@ -2271,6 +2352,10 @@ module.exports = {
     getFriendBlacklist,
     setFriendBlacklist,
     addFriendToBlacklist,
+    getStealBlacklist,
+    setStealBlacklist,
+    getStealMatureDelayMinutes,
+    setStealMatureDelayMinutes,
     getRanchFriendBlacklist,
     setRanchFriendBlacklist,
     addRanchFriendToBlacklist,

@@ -93,6 +93,59 @@ function registerAdminMysteryShopRoutes({
       sendProviderError(res, error);
     }
   });
+
+  app.get('/api/rare-shop', async (req, res) => {
+    const accountId = getAuthorizedAccountId({ req, res, getAccountIdFromRequest, canAccessAccount });
+    if (!accountId) return;
+    try {
+      const status = provider.getStatus(accountId);
+      if (!status?.connection?.connected) {
+        return res.json({ ok: false, error: '获取稀有商店失败: 账号未运行' });
+      }
+      const data = await provider.getRareShop(accountId);
+      res.json({ ok: true, data });
+    } catch (error) {
+      sendProviderError(res, error);
+    }
+  });
+
+  app.post('/api/rare-shop/refresh', async (req, res) => {
+    const accountId = getAuthorizedAccountId({ req, res, getAccountIdFromRequest, canAccessAccount });
+    if (!accountId) return;
+    try {
+      const status = provider.getStatus(accountId);
+      if (!status?.connection?.connected) {
+        return res.json({ ok: false, error: '刷新稀有商店失败: 账号未运行' });
+      }
+      const data = await provider.refreshRareShop(accountId);
+      res.json({ ok: true, data });
+    } catch (error) {
+      if (error?.code === 'RARE_SHOP_AD_UNAVAILABLE') {
+        return res.status(400).json({ ok: false, code: error.code, error: error.message });
+      }
+      sendProviderError(res, error);
+    }
+  });
+
+  app.post('/api/rare-shop/purchase', async (req, res) => {
+    const accountId = getAuthorizedAccountId({ req, res, getAccountIdFromRequest, canAccessAccount });
+    if (!accountId) return;
+    const index = Number(req.body?.index);
+    const count = Number(req.body?.count);
+    if (!Number.isSafeInteger(index) || index <= 0 || !Number.isSafeInteger(count) || count <= 0 || count > 999) {
+      return res.status(400).json({ ok: false, error: '稀有商店货架位或购买数量无效' });
+    }
+    try {
+      const status = provider.getStatus(accountId);
+      if (!status?.connection?.connected) {
+        return res.json({ ok: false, error: '购买稀有种子失败: 账号未运行' });
+      }
+      const data = await provider.purchaseRareShop(accountId, index, count, req.body?.expected || null);
+      res.json({ ok: true, data });
+    } catch (error) {
+      sendProviderError(res, error);
+    }
+  });
 }
 
 module.exports = { registerAdminMysteryShopRoutes };

@@ -107,6 +107,12 @@ async function claimBenefit() {
     const now = Date.now();
     try {
         const outcome = await dailyBenefit.claim();
+        if (outcome.skipped && !outcome.claimed) {
+            const reason = outcome.reason === 'no_gift' ? '服务端未下发免费福利商品' : '免费福利商品当前不可领取';
+            benefit = { ...benefit, doneToday: false, lastAt: 0, nextCheckAt: now + RETRY_MS, result: 'unavailable', lastError: `每日福利暂不可领：${reason}` };
+            log('牧场', benefit.lastError, { module: 'ranch', event: 'ranch_daily_benefit', result: 'skipped' });
+            return;
+        }
         benefit = { ...benefit, doneToday: true, lastAt: outcome.claimed && !outcome.skipped ? now : 0, nextCheckAt: 0, result: outcome.claimed ? 'ok' : 'none', lastError: '' };
         if (!outcome.skipped)
             log('牧场', `每日福利已领取：${rewardText(outcome.rewards)}`, { module: 'ranch', event: 'ranch_daily_benefit', result: 'ok' });
@@ -139,7 +145,7 @@ function getOverview(taskEnabled, shareEnabled = true, benefitEnabled = true) {
     return {
         unlocked,
         gifts: [
-            { key: 'mall_free_gifts', label: '每日福利', enabled: benefitEnabled, doneToday: !!dailyBenefit.getCachedState()?.claimed || benefit.doneToday && benefit.result !== 'error', lastAt: benefit.lastAt, result: ['error', 'none'].includes(benefit.result) ? benefit.result : '', lastError: benefit.lastError },
+            { key: 'mall_free_gifts', label: '每日福利', enabled: benefitEnabled, doneToday: !!dailyBenefit.getCachedState()?.claimed || benefit.doneToday && !['error', 'unavailable'].includes(benefit.result), lastAt: benefit.lastAt, result: ['error', 'none', 'unavailable'].includes(benefit.result) ? benefit.result : '', lastError: benefit.lastError },
             { key: 'task_claim', label: '每日任务', enabled: taskEnabled, lastAt: tasks.lastAt, result: tasks.result === 'error' ? 'error' : '', lastError: tasks.lastError },
             { key: 'daily_share', label: '分享礼包', enabled: shareEnabled, mode: 'auto_claim', doneToday: shareClaimed() || (share.doneToday && !['error', 'locked'].includes(share.result)), lastAt: share.lastAt,
                 result: share.result === 'error' ? 'error' : '', lastError: share.lastError },

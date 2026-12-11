@@ -1,5 +1,5 @@
 const { PlantPhase } = require('../config/config');
-const { getPlantBlacklist, isAutomationOn } = require('../models/store');
+const { getPlantBlacklist, getStealBlacklist, isAutomationOn } = require('../models/store');
 const { getUserState } = require('../utils/network');
 const { toNum, log, logWarn, randomDelay } = require('../utils/utils');
 const { recordOperation } = require('./stats');
@@ -28,6 +28,83 @@ const {
   putInsectsDetailed,
   putWeedsDetailed,
 } = require('./friend-operation-limits');
+const {
+  filterCoolingStealLands,
+  markStealLandGone,
+} = require('./friend-steal-gone-cache');
+
+function isStealBlacklistedForAuto(accountId, gid) {
+  try {
+    return typeof getStealBlacklist === 'function' && getStealBlacklist(accountId).includes(toNum(gid));
+  } catch {
+    return true;
+  }
+}
+
+function buildStealPlantIdMap(analysis) {
+  const map = new Map();
+  for (const item of Array.isArray(analysis?.stealableInfo) ? analysis.stealableInfo : []) {
+    const landId = toNum(item?.landId);
+    const plantId = toNum(item?.plantId);
+    if (landId > 0 && plantId > 0) map.set(landId, plantId);
+  }
+  return map;
+}
+
+async function stealTargetLands(gid, targetLands, analysis, { respectCooldown = true } = {}) {
+  const plantIdByLand = buildStealPlantIdMap(analysis);
+  const candidates = respectCooldown
+    ? filterCoolingStealLands(gid, targetLands, plantIdByLand)
+    : [...(Array.isArray(targetLands) ? targetLands : [])];
+  if (candidates.length === 0) {
+    return { confirmedIds: [], goneIds: [], skippedByCooldown: targetLands.length };
+  }
+
+  let outcome;
+  try {
+    outcome = await stealHarvest(gid, candidates);
+  } catch (error) {
+    if (!isExplicitBatchShapeError(error)) throw error;
+    const confirmedIds = [];
+    const goneIds = [];
+    const maxFallbacks = Math.max(1, Math.min(candidates.length, 4));
+    for (const landId of candidates.slice(0, maxFallbacks)) {
+      const single = await stealHarvest(gid, [landId]);
+      if (single && single.effect === 'gone') {
+        goneIds.push(landId);
+        if (respectCooldown) markStealLandGone(gid, landId, plantIdByLand.get(landId) || 0);
+      } else {
+        confirmedIds.push(...(single?.landIds?.length ? single.landIds : [landId]));
+      }
+    }
+    return { confirmedIds, goneIds, skippedByCooldown: targetLands.length - candidates.length };
+  }
+
+  if (outcome && outcome.effect === 'gone') {
+    if (candidates.length === 1) {
+      if (respectCooldown) markStealLandGone(gid, candidates[0], plantIdByLand.get(candidates[0]) || 0);
+      return { confirmedIds: [], goneIds: candidates, skippedByCooldown: targetLands.length - candidates.length };
+    }
+    // 整批报 1001040 时逐块确认一次，避免下次巡查继续整批重放
+    const confirmedIds = [];
+    const goneIds = [];
+    for (const landId of candidates) {
+      const single = await stealHarvest(gid, [landId]);
+      if (single && single.effect === 'gone') {
+        goneIds.push(landId);
+        if (respectCooldown) markStealLandGone(gid, landId, plantIdByLand.get(landId) || 0);
+      } else {
+        confirmedIds.push(...(single?.landIds?.length ? single.landIds : [landId]));
+      }
+    }
+    return { confirmedIds, goneIds, skippedByCooldown: targetLands.length - candidates.length };
+  }
+
+  const confirmedIds = Array.isArray(outcome?.landIds) && outcome.landIds.length > 0
+    ? outcome.landIds
+    : candidates;
+  return { confirmedIds, goneIds: [], skippedByCooldown: targetLands.length - candidates.length };
+}
 
 // ===== Batch helper =====
 
@@ -116,12 +193,8 @@ async function doFriendOperation(gid, opType) {
         ? canOp.canStealNum
         : analysis.stealable.length;
       const targetLands = analysis.stealable.slice(0, stealCount);
-
-      okCount = await runBatchWithFallback(
-        targetLands,
-        ids => stealHarvest(numericGid, ids),
-        id => stealHarvest(numericGid, id)
-      );
+      const stealRes = await stealTargetLands(numericGid, targetLands, analysis, { respectCooldown: false });
+      okCount = stealRes.confirmedIds.length;
 
       if (okCount > 0) {
         recordOperation('steal', okCount);
@@ -135,6 +208,8 @@ async function doFriendOperation(gid, opType) {
             mode: 'manual',
           });
         }
+      } else if (stealRes.goneIds.length > 0) {
+        return { ok: true, opType, count: 0, message: '去晚了，果实已被摘走' };
       }
 
       return { ok: true, opType, count: okCount, message: `偷取完成 ${okCount} 块` };
@@ -396,7 +471,7 @@ async function visitFriend(friend, tally, myGid, accountId) {
   }
 
   // ---- Steal ----
-  if (isAutomationOn('friend_steal') && analysis.stealable.length > 0) {
+  if (isAutomationOn('friend_steal') && !isStealBlacklistedForAuto(accountId, gid) && analysis.stealable.length > 0) {
     const canOp = await checkCanOperateRemote(gid, 0x2714); // 10004
     if (canOp.canOperate) {
       const stealCount = canOp.canStealNum > 0
@@ -407,23 +482,15 @@ async function visitFriend(friend, tally, myGid, accountId) {
       const stolenNames = [];
 
       try {
-        await stealHarvest(gid, targetLands);
-        stolen = targetLands.length;
-        targetLands.forEach(landId => {
+        const stealRes = await stealTargetLands(gid, targetLands, analysis, { respectCooldown: true });
+        stolen = stealRes.confirmedIds.length;
+        stealRes.confirmedIds.forEach(landId => {
           const info = analysis.stealableInfo.find(s => s.landId === landId);
           if (info) stolenNames.push(info.name);
         });
       } catch (error) {
-        if (!isExplicitBatchShapeError(error)) {
-          await leaveFriendFarm(gid);
-          throw error;
-        }
-        stolen = await runBatchWithFallback(
-          targetLands,
-          async () => { throw error; },
-          ids => stealHarvest(gid, ids),
-          { maxFallbacks: 4 }
-        );
+        await leaveFriendFarm(gid);
+        throw error;
       }
 
       if (stolen > 0) {
@@ -517,6 +584,9 @@ async function visitFriend(friend, tally, myGid, accountId) {
  */
 async function visitFriendForSteal(friend, tally, myGid, accountId) {
   const { gid, name } = friend;
+  if (isStealBlacklistedForAuto(accountId, gid)) {
+    return { acted: false, entered: false };
+  }
   let enterReply;
 
   try {
@@ -580,23 +650,15 @@ async function visitFriendForSteal(friend, tally, myGid, accountId) {
       const stolenNames = [];
 
       try {
-        await stealHarvest(gid, targetLands);
-        stolen = targetLands.length;
-        targetLands.forEach(landId => {
+        const stealRes = await stealTargetLands(gid, targetLands, analysis, { respectCooldown: true });
+        stolen = stealRes.confirmedIds.length;
+        stealRes.confirmedIds.forEach(landId => {
           const info = analysis.stealableInfo.find(s => s.landId === landId);
           if (info) stolenNames.push(info.name);
         });
       } catch (error) {
-        if (!isExplicitBatchShapeError(error)) {
-          await leaveFriendFarm(gid);
-          throw error;
-        }
-        stolen = await runBatchWithFallback(
-          targetLands,
-          async () => { throw error; },
-          ids => stealHarvest(gid, ids),
-          { maxFallbacks: 4 }
-        );
+        await leaveFriendFarm(gid);
+        throw error;
       }
 
       if (stolen > 0) {

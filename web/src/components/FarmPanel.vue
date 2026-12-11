@@ -1,22 +1,57 @@
 <script setup lang="ts">
 import { useIntervalFn } from '@vueuse/core'
 import { storeToRefs } from 'pinia'
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import ConfirmModal from '@/components/ConfirmModal.vue'
+import FarmLandList from '@/components/FarmLandList.vue'
 import FarmScene from '@/components/FarmScene.vue'
 import { useAccountStore } from '@/stores/account'
 import { useFarmStore } from '@/stores/farm'
 import { useStatusStore } from '@/stores/status'
+import { useToastStore } from '@/stores/toast'
 
 const farmStore = useFarmStore()
 const accountStore = useAccountStore()
 const statusStore = useStatusStore()
-const { lands, summary, weather, loading, dogSkillGiftPendingCount, dogSkillGiftLoading, dogSkillGiftError } = storeToRefs(farmStore)
+const toast = useToastStore()
+const { lands, socialEvents, summary, weather, loading, socialCleanupLoading, dogSkillGiftPendingCount, dogSkillGiftLoading, dogSkillGiftError } = storeToRefs(farmStore)
 const { currentAccountId, currentAccount } = storeToRefs(accountStore)
 const { status, loading: statusLoading, realtimeConnected, currentStatusReady } = storeToRefs(statusStore)
 
 const operating = ref(false)
 const farmLoaded = ref(false)
+const FARM_VIEW_STORAGE_KEY = 'farm_land_view_mode'
+const viewMode = ref<'scene' | 'list'>(localStorage.getItem(FARM_VIEW_STORAGE_KEY) === 'list' ? 'list' : 'scene')
+function toggleViewMode() {
+  viewMode.value = viewMode.value === 'scene' ? 'list' : 'scene'
+  localStorage.setItem(FARM_VIEW_STORAGE_KEY, viewMode.value)
+}
+
+const CARD_SIZE_STORAGE_KEY = 'farm_land_card_size'
+type CardSize = 'default' | 'tile'
+const CARD_SIZE_OPTIONS: Array<{ value: CardSize, label: string }> = [
+  { value: 'default', label: '默认' },
+  { value: 'tile', label: '平铺' },
+]
+const storedCardSize = localStorage.getItem(CARD_SIZE_STORAGE_KEY) as CardSize | null
+const cardSize = ref<CardSize>(CARD_SIZE_OPTIONS.some(option => option.value === storedCardSize) ? storedCardSize! : 'default')
+function setCardSize(value: CardSize) {
+  cardSize.value = value
+  localStorage.setItem(CARD_SIZE_STORAGE_KEY, value)
+}
+const cleanableSocialEvents = computed(() => (socialEvents.value || []).filter(item => item?.cleanable))
+async function handleCleanSocialEvents() {
+  if (!currentAccountId.value)
+    return
+  try {
+    const res = await farmStore.cleanOwnFarmPlacementItems(currentAccountId.value, 0)
+    if (res?.message)
+      toast.success(res.message)
+  }
+  catch {
+    // 错误已由全局请求拦截器提示
+  }
+}
 const confirmVisible = ref(false)
 const farmViewport = ref<HTMLElement | null>(null)
 const farmStageWidth = ref<number | null>(null)
@@ -212,6 +247,11 @@ watch(currentAccountId, (newId, oldId) => {
   refresh()
 }, { immediate: true })
 
+watch(viewMode, (mode) => {
+  if (mode === 'scene')
+    nextTick(updateFarmStageSize)
+})
+
 watch(() => currentAccount.value?.running, () => {
   refresh()
 })
@@ -247,10 +287,40 @@ onUnmounted(() => {
     <div class="rounded-lg bg-white shadow dark:bg-gray-800">
       <!-- Header with Title and Actions -->
       <div class="flex flex-col items-stretch justify-between gap-3 border-b border-gray-100 p-4 sm:flex-row sm:items-center dark:border-gray-700">
-        <h3 class="flex items-center gap-2 text-lg font-bold">
-          <div class="i-carbon-grid text-xl" />
-          土地详情
-        </h3>
+        <div class="flex flex-wrap items-center justify-between gap-2 sm:justify-start sm:gap-3">
+          <h3 class="flex items-center gap-2 text-lg font-bold">
+            <div class="i-carbon-grid text-xl" />
+            土地详情
+          </h3>
+          <button
+            type="button"
+            class="flex flex-none items-center gap-1 border border-gray-200 rounded px-2 py-1 text-xs text-gray-600 transition dark:border-gray-700 hover:bg-gray-50 dark:text-gray-300 dark:hover:bg-gray-700"
+            :aria-pressed="viewMode === 'list'"
+            :title="viewMode === 'scene' ? '切换为列表视图' : '切换为场景视图'"
+            @click="toggleViewMode"
+          >
+            <div :class="viewMode === 'scene' ? 'i-carbon-list' : 'i-carbon-grid'" />
+            <span>{{ viewMode === 'scene' ? '列表' : '场景' }}</span>
+          </button>
+          <div
+            v-if="viewMode === 'list'"
+            class="flex flex-none overflow-hidden border border-gray-200 rounded dark:border-gray-700"
+          >
+            <button
+              v-for="option in CARD_SIZE_OPTIONS"
+              :key="option.value"
+              type="button"
+              class="px-2 py-1 text-xs transition"
+              :class="cardSize === option.value
+                ? 'bg-gray-100 text-gray-900 font-medium dark:bg-gray-700 dark:text-gray-100'
+                : 'text-gray-500 hover:bg-gray-50 dark:text-gray-400 dark:hover:bg-gray-800'"
+              :aria-pressed="cardSize === option.value"
+              @click="setCardSize(option.value)"
+            >
+              {{ option.label }}
+            </button>
+          </div>
+        </div>
         <div class="grid grid-cols-3 gap-2 sm:flex sm:flex-wrap">
           <button
             v-for="op in operations"
@@ -293,6 +363,23 @@ onUnmounted(() => {
       </div>
       <div v-else-if="dogSkillGiftError" class="border-b border-red-200 bg-red-50 px-4 py-2 text-xs text-red-700 dark:border-red-800 dark:bg-red-950/30 dark:text-red-300">
         {{ dogSkillGiftError }}
+      </div>
+
+      <div
+        v-if="cleanableSocialEvents.length > 0"
+        class="flex items-center gap-3 border-b border-pink-200 bg-pink-50 px-4 py-2.5 text-sm text-pink-900 dark:border-pink-800 dark:bg-pink-950/30 dark:text-pink-100"
+      >
+        <div class="i-carbon-fire text-lg" />
+        <div class="min-w-0 flex-1 truncate">
+          农场已放置互动道具：{{ cleanableSocialEvents.map(item => item.itemName).join('、') }}
+        </div>
+        <button
+          class="rounded bg-pink-600 px-3 py-1 text-xs text-white transition hover:bg-pink-700 disabled:opacity-50"
+          :disabled="socialCleanupLoading"
+          @click="handleCleanSocialEvents"
+        >
+          {{ socialCleanupLoading ? '清理中…' : `点燃/清理 (${cleanableSocialEvents.length})` }}
+        </button>
       </div>
 
       <!-- Summary -->
@@ -350,7 +437,7 @@ onUnmounted(() => {
         </div>
 
         <div v-else>
-          <div ref="farmViewport">
+          <div v-if="viewMode === 'scene'" ref="farmViewport">
             <FarmScene
               :lands="lands"
               :weather="weather"
@@ -359,6 +446,7 @@ onUnmounted(() => {
               @remove="handleLandRemove"
             />
           </div>
+          <FarmLandList v-else :lands="lands" :size="cardSize" />
         </div>
       </div>
     </div>

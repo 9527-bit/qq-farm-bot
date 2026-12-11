@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import api from '@/api'
+import BaseButton from '@/components/ui/BaseButton.vue'
 import BaseInput from '@/components/ui/BaseInput.vue'
 import BaseSelect from '@/components/ui/BaseSelect.vue'
 import BaseSwitch from '@/components/ui/BaseSwitch.vue'
@@ -57,8 +58,18 @@ interface AutomationSettings {
     mystery_shop_allow_gold: boolean
     mystery_shop_allow_coupon: boolean
     mystery_shop_allow_gold_bean: boolean
+    rare_shop_auto_refresh: boolean
+    rare_shop_allow_gold: boolean
+    rare_shop_allow_diamond: boolean
+    rare_shop_purchase_notify: boolean
+    close_friend_auto_enabled: boolean
+    close_friend_auto_interval_minutes: number
+    close_friend_auto_place_item: boolean
+    close_friend_auto_claim_reward: boolean
+    close_friend_auto_gids: number[]
     fertilizer: string
     skip_own_weed_bug: boolean
+    skip_auto_social_cleanup: boolean
     fertilizer_multi_season: boolean
     fertilizer_land_types: string[]
     fertilizer_smart_seconds: number
@@ -71,6 +82,7 @@ interface AutomationSettings {
   fertilizerBuyCheckIntervalMinutes: number
   goldenBugKeepCount: number
   goldenBugRoundLimit: number
+  stealMatureDelayMinutes?: number
 }
 
 const props = withDefaults(defineProps<{
@@ -100,6 +112,7 @@ function isFastMatureFertilizerMode(mode: string) {
 }
 
 const mysteryShopSettingsVisible = ref(false)
+const rareShopSettingsVisible = ref(false)
 const SHOW_STAR_ACTIVITY = false
 const SHOW_QIXI_ACTIVITY = false
 const nowMs = ref(Date.now())
@@ -185,7 +198,9 @@ watch(() => props.currentAccountId, loadQixiFriends)
         <BaseSwitch v-model="settings.automation.land_upgrade" label="自动升级土地" />
         <BaseSwitch v-model="settings.automation.fertilizer_gift" label="自动填充化肥" />
         <section v-if="isWithinActivityWindowMs(MILK_TEA_ACTIVITY_WINDOW, nowMs)" class="space-y-3">
-          <h3 class="text-sm font-medium">奶茶热销中</h3>
+          <h3 class="text-sm font-medium">
+            奶茶热销中
+          </h3>
           <BaseSwitch v-model="settings.automation.mall_coupon_gift_buy" label="自动购买点券礼包（买完剩余限额）" />
         </section>
         <BaseSwitch v-model="settings.automation.fertilizer_buy_organic" label="自动购买有机化肥" />
@@ -202,9 +217,88 @@ watch(() => props.currentAccountId, loadQixiFriends)
             <span class="i-carbon-settings text-base" />
           </button>
         </div>
+        <div class="max-w-full w-fit inline-flex items-center gap-1.5">
+          <BaseSwitch v-model="settings.automation.rare_shop_auto_refresh" label="自动购买稀有商店种子" />
+          <button
+            class="inline-grid h-7 w-7 shrink-0 place-items-center rounded-md text-gray-400 transition hover:bg-gray-100 dark:text-gray-500 hover:text-gray-700 dark:hover:bg-gray-700 dark:hover:text-gray-200"
+            type="button"
+            title="设置稀有商店自动购买策略"
+            aria-label="设置稀有商店自动购买"
+            @click="rareShopSettingsVisible = true"
+          >
+            <span class="i-carbon-settings text-base" />
+          </button>
+        </div>
         <BaseSwitch v-model="settings.automation.skip_own_weed_bug" label="不除自己草虫" />
+        <BaseSwitch v-model="settings.automation.skip_auto_social_cleanup" label="巡田时保留农场放置道具" />
         <BaseSwitch v-model="settings.automation.golden_bug_clear" label="自动清除黄金虫" />
+        <BaseSwitch v-model="settings.automation.close_friend_auto_enabled" label="密友与好友互动自动化" />
       </div>
+
+      <Transition name="fade">
+        <div v-if="rareShopSettingsVisible" class="fixed inset-0 z-50 grid place-items-center bg-gray-950/45 p-4 backdrop-blur-[2px]" @click.self="rareShopSettingsVisible = false">
+          <div class="max-w-lg w-full overflow-hidden border border-gray-200 rounded-2xl bg-white shadow-2xl dark:border-gray-700 dark:bg-gray-800">
+            <div class="flex items-start justify-between border-b border-gray-100 px-6 py-5 dark:border-gray-700">
+              <div>
+                <div class="flex items-center gap-2">
+                  <span class="inline-grid h-8 w-8 place-items-center rounded-lg bg-amber-50 text-amber-600 dark:bg-amber-900/30 dark:text-amber-300">
+                    <span class="i-carbon-flash text-lg" />
+                  </span>
+                  <h3 class="text-lg text-gray-900 font-semibold dark:text-gray-100">
+                    稀有商店自动购买
+                  </h3>
+                </div>
+                <p class="mt-2 text-sm text-gray-500 dark:text-gray-400">
+                  默认仅允许使用金币自动购买；钻石购买默认关闭。
+                </p>
+              </div>
+              <button class="inline-grid h-8 w-8 shrink-0 place-items-center rounded-lg text-gray-400 transition hover:bg-gray-100 hover:text-gray-700 dark:hover:bg-gray-700 dark:hover:text-gray-200" type="button" aria-label="关闭" @click="rareShopSettingsVisible = false">
+                <span class="i-carbon-close text-xl" />
+              </button>
+            </div>
+            <div class="px-6 py-5 space-y-2">
+              <div class="flex items-center justify-between gap-4 border border-gray-200 rounded-xl px-4 py-3 dark:border-gray-700">
+                <div>
+                  <div class="text-sm text-gray-800 font-medium dark:text-gray-100">
+                    金币
+                  </div>
+                  <div class="mt-0.5 text-xs text-gray-500 dark:text-gray-400">
+                    允许使用金币自动购买稀有种子
+                  </div>
+                </div>
+                <BaseSwitch v-model="settings.automation.rare_shop_allow_gold" />
+              </div>
+              <div class="flex items-center justify-between gap-4 border border-gray-200 rounded-xl px-4 py-3 dark:border-gray-700">
+                <div>
+                  <div class="text-sm text-gray-800 font-medium dark:text-gray-100">
+                    钻石
+                  </div>
+                  <div class="mt-0.5 text-xs text-amber-600 dark:text-amber-400">
+                    谨慎开启：允许使用钻石自动购买稀有种子
+                  </div>
+                </div>
+                <BaseSwitch v-model="settings.automation.rare_shop_allow_diamond" />
+              </div>
+              <div class="flex items-center justify-between gap-4 border border-gray-200 rounded-xl px-4 py-3 dark:border-gray-700">
+                <div>
+                  <div class="text-sm text-gray-800 font-medium dark:text-gray-100">
+                    自动购买提醒
+                  </div>
+                  <div class="mt-0.5 text-xs text-gray-500 dark:text-gray-400">
+                    自动购入稀有种子后记录购买结果通知
+                  </div>
+                </div>
+                <BaseSwitch v-model="settings.automation.rare_shop_purchase_notify" />
+              </div>
+            </div>
+            <div class="flex justify-end border-t border-gray-100 px-6 py-4 dark:border-gray-700">
+              <BaseButton variant="primary" @click="rareShopSettingsVisible = false">
+                完成
+              </BaseButton>
+            </div>
+          </div>
+        </div>
+      </Transition>
 
       <Transition name="fade">
         <div v-if="mysteryShopSettingsVisible" class="fixed inset-0 z-50 grid place-items-center bg-gray-950/45 p-4 backdrop-blur-[2px]" @click.self="mysteryShopSettingsVisible = false">
@@ -433,6 +527,21 @@ watch(() => props.currentAccountId, loadQixiFriends)
         <BaseSwitch v-model="settings.automation.friend_auto_accept" label="自动通过好友申请" />
         <BaseSwitch v-model="settings.automation.friend_golden_bug" label="自动放黄金虫" />
         <BaseSwitch v-model="settings.automation.friend_help_exp_limit" label="经验满只帮护主犬" />
+      </div>
+
+      <div v-if="settings.automation.friend && settings.automation.friend_steal" class="rounded bg-lime-50 p-3 text-sm dark:bg-lime-900/20">
+        <div class="grid grid-cols-1 gap-3 md:grid-cols-2">
+          <BaseInput
+            v-model.number="settings.stealMatureDelayMinutes"
+            label="成熟后延迟偷菜（分钟，0–1440）"
+            type="number"
+            min="0"
+            max="1440"
+          />
+        </div>
+        <p class="mt-2 text-xs text-gray-500 dark:text-gray-400">
+          设为 0 表示成熟即偷；大于 0 时将在首次观测到好友作物可偷后延迟对应分钟再自动偷取。
+        </p>
       </div>
 
       <div v-if="settings.automation.friend && settings.automation.friend_golden_bug" class="grid grid-cols-1 gap-3 rounded bg-amber-50 p-3 text-sm md:grid-cols-2 dark:bg-amber-900/20">

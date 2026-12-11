@@ -3,6 +3,8 @@ const { CONFIG } = require('../config/config');
 const {
   isAutomationOn,
   getFriendBlacklist,
+  getStealBlacklist,
+  getStealMatureDelayMinutes,
   getAutoAcceptFriendMinLevel,
   getKnownFriendGids,
   applyConfigSnapshot,
@@ -10,7 +12,7 @@ const {
   readFriendDogInfoCache,
 } = require('../models/store');
 const { getUserState, isConnected, networkEvents } = require('../utils/network');
-const { toNum, log, logWarn, randomDelay } = require('../utils/utils');
+const { toNum, getServerTimeSec, log, logWarn, randomDelay } = require('../utils/utils');
 const { setOperationLimitsCallback } = require('./farm');
 const { createScheduler } = require('./scheduler');
 const {
@@ -57,6 +59,11 @@ const {
   getFriendsList,
   setFriendsListCache,
 } = require('./friend-land-analyzer');
+const {
+  observeFriendStealRipe,
+  resolveFriendStealRipe,
+  resetFriendStealRipeCacheMemory,
+} = require('./friend-steal-ripe-cache');
 
 // ===== State =====
 let isCheckingFriends = false;
@@ -70,6 +77,53 @@ let dogInfoBootstrapReadyAt = 0;
 let onFriendLandsObserved = null;
 
 const BAD_FAILURE_LIMIT = 3;
+const STEAL_DELAYED_LOG_INTERVAL_MS = 10 * 60 * 1000;
+let lastStealDelayedLogAt = 0;
+let lastStealDelayedLogCount = -1;
+
+function logStealDelayedThrottled(count) {
+  if (count <= 0) {
+    lastStealDelayedLogCount = 0;
+    return;
+  }
+  const now = Date.now();
+  const changed = count !== lastStealDelayedLogCount;
+  if (!changed && now - lastStealDelayedLogAt < STEAL_DELAYED_LOG_INTERVAL_MS) return;
+  lastStealDelayedLogAt = now;
+  lastStealDelayedLogCount = count;
+  log('好友', `成熟后延迟未到点，本轮跳过 ${count} 位好友的偷菜`, {
+    module: 'friend',
+    event: '好友巡查跳过',
+    reason: 'steal_mature_delay',
+    count,
+  });
+}
+
+function isStealBlacklistedSafe(accountId, gid) {
+  try {
+    return typeof getStealBlacklist === 'function' && getStealBlacklist(accountId).includes(toNum(gid));
+  } catch {
+    return true;
+  }
+}
+
+function getStealMatureDelaySecSafe(accountId) {
+  try {
+    const minutes = typeof getStealMatureDelayMinutes === 'function'
+      ? Number(getStealMatureDelayMinutes(accountId))
+      : 0;
+    return Number.isFinite(minutes) && minutes > 0 ? Math.round(minutes) * 60 : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function isStealMatureReady(gid, delaySec, nowSec) {
+  if (delaySec <= 0) return true;
+  const seen = resolveFriendStealRipe(gid);
+  if (!seen || seen.firstRipeSeenSec <= 0) return false;
+  return nowSec >= seen.firstRipeSeenSec + delaySec;
+}
 
 // ===== Helpers =====
 
@@ -229,6 +283,8 @@ async function checkFriendsUnlocked(options = {}) {
   try {
     const allFriendsReply = await getAllFriends();
     const rawFriends = extractReplyFriends(allFriendsReply);
+    const nowSec = getServerTimeSec();
+    observeFriendStealRipe(accountId, rawFriends, nowSec);
     for (const friend of rawFriends) observeFriendSummary(friend);
 
     if (rawFriends.length === 0) {
@@ -241,6 +297,8 @@ async function checkFriendsUnlocked(options = {}) {
     }
 
     const blacklist = new Set(getFriendBlacklist(accountId));
+    const stealDelaySec = getStealMatureDelaySecSafe(accountId);
+    let stealDelayedCount = 0;
     const dogInfoCache = readFriendDogInfoCache(accountId);
     const guardDogGidSet = dogInfoCache
       ? new Set(Object.keys(dogInfoCache).map(Number))
@@ -267,10 +325,20 @@ async function checkFriendsUnlocked(options = {}) {
         const level = toNum(friend.level);
 
         if (stealNum > 0) {
+          if (isStealBlacklistedSafe(accountId, gid)) {
+            visitedGids.add(gid);
+            continue;
+          }
+          if (!isStealMatureReady(gid, stealDelaySec, nowSec)) {
+            stealDelayedCount++;
+            visitedGids.add(gid);
+            continue;
+          }
           stealTargets.push({ gid, name, stealNum, level });
         }
         visitedGids.add(gid);
       }
+      logStealDelayedThrottled(stealDelayedCount);
     }
 
     // Help targets
@@ -533,19 +601,36 @@ async function runScheduledStealCheckUnlocked() {
   isCheckingFriends = true;
   const tally = { steal: 0, water: 0, weed: 0, bug: 0, putBug: 0, putWeed: 0 };
   try {
+    const nowSec = getServerTimeSec();
+    const stealDelaySec = getStealMatureDelaySecSafe(accountId);
+    let stealDelayedCount = 0;
     const targets = new Map();
-    for (const target of claimDueFriends({ limit: 12 })) targets.set(toNum(target.gid), target);
+    for (const target of claimDueFriends({ limit: 12 })) {
+      const gid = toNum(target.gid);
+      if (!gid || isStealBlacklistedSafe(accountId, gid)) continue;
+      if (!isStealMatureReady(gid, stealDelaySec, nowSec)) {
+        stealDelayedCount++;
+        continue;
+      }
+      targets.set(gid, target);
+    }
 
     let rawFriends = [];
     if (isCalibrationDue()) {
       const allFriendsReply = await getAllFriends();
       rawFriends = extractReplyFriends(allFriendsReply);
+      observeFriendStealRipe(accountId, rawFriends, nowSec);
       const blacklist = new Set(getFriendBlacklist(accountId));
       for (const friend of rawFriends) {
         const gid = toNum(friend && friend.gid);
         if (!gid || gid === userState.gid || blacklist.has(gid)) continue;
         observeFriendSummary(friend);
         if (toNum(friend.plant && friend.plant.steal_plant_num) > 0) {
+          if (isStealBlacklistedSafe(accountId, gid)) continue;
+          if (!isStealMatureReady(gid, stealDelaySec, nowSec)) {
+            stealDelayedCount++;
+            continue;
+          }
           targets.set(gid, {
             gid,
             name: friend.remark || friend.name || `GID:${gid}`,
@@ -554,6 +639,7 @@ async function runScheduledStealCheckUnlocked() {
       }
       markCalibrated();
     }
+    logStealDelayedThrottled(stealDelayedCount);
 
     const visitTargets = [...targets.values()].slice(0, 12);
     for (const target of visitTargets) {
@@ -670,6 +756,9 @@ function stopFriendCheckLoop() {
     onFriendLandsObserved = null;
   }
   resetFriendMaturityPlans();
+  resetFriendStealRipeCacheMemory();
+  lastStealDelayedLogAt = 0;
+  lastStealDelayedLogCount = -1;
   friendScheduler.clearAll();
 }
 
@@ -1042,4 +1131,13 @@ module.exports = {
   isCheckingFriendsRunning,
   clearFriendsListCache,
   syncFriendsFromGids,
+  _test: {
+    logStealDelayedThrottled,
+    isStealBlacklistedSafe,
+    isStealMatureReady,
+    resetStealDelayedLogState: () => {
+      lastStealDelayedLogAt = 0;
+      lastStealDelayedLogCount = -1;
+    },
+  },
 };

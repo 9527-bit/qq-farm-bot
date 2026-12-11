@@ -22,6 +22,7 @@ export const useFriendStore = defineStore('friend', () => {
   const friendLands = ref<Record<string, any[]>>({})
   const friendLandsLoading = ref<Record<string, boolean>>({})
   const blacklist = ref<BlacklistItem[]>([])
+  const stealBlacklist = ref<BlacklistItem[]>([])
   const interactRecords = ref<any[]>([])
   const interactLoading = ref(false)
   const interactError = ref('')
@@ -37,6 +38,7 @@ export const useFriendStore = defineStore('friend', () => {
     friendLands.value = {}
     friendLandsLoading.value = {}
     blacklist.value = []
+    stealBlacklist.value = []
     interactRecords.value = []
     interactError.value = ''
     knownFriendGids.value = []
@@ -99,9 +101,9 @@ export const useFriendStore = defineStore('friend', () => {
     }
   }
 
-  async function fetchFriends(accountId: string, forceSync = false) {
+  async function fetchFriends(accountId: string, forceSync = false): Promise<{ ok: boolean, error?: string }> {
     if (!accountId)
-      return
+      return { ok: false, error: '请先选择账号' }
     const requestedId = String(accountId)
     loading.value = true
     try {
@@ -110,10 +112,15 @@ export const useFriendStore = defineStore('friend', () => {
         params: forceSync ? { forceSync: 'true' } : {},
       })
       if (!isCurrentAccount(requestedId))
-        return
+        return { ok: false, error: '账号已切换' }
       if (res.data.ok) {
         friends.value = res.data.data || []
+        return { ok: true }
       }
+      return { ok: false, error: res.data.error || '读取好友列表失败' }
+    }
+    catch (e: any) {
+      return { ok: false, error: e?.response?.data?.error || e?.message || '读取好友列表失败' }
     }
     finally {
       loading.value = false
@@ -220,6 +227,34 @@ export const useFriendStore = defineStore('friend', () => {
     })
     if (res.data.ok) {
       blacklist.value = res.data.data || []
+    }
+  }
+
+  async function fetchStealBlacklist(accountId: string) {
+    if (!accountId)
+      return
+    const requestedId = String(accountId)
+    try {
+      const res = await api.get('/api/steal-blacklist', {
+        headers: { 'x-account-id': accountId },
+      })
+      if (!isCurrentAccount(requestedId))
+        return
+      if (res.data.ok) {
+        stealBlacklist.value = res.data.data || []
+      }
+    }
+    catch { /* ignore */ }
+  }
+
+  async function toggleStealBlacklist(accountId: string, gid: number) {
+    if (!accountId || !gid)
+      return
+    const res = await api.post('/api/steal-blacklist/toggle', { gid }, {
+      headers: { 'x-account-id': accountId },
+    })
+    if (res.data.ok) {
+      stealBlacklist.value = res.data.data || []
     }
   }
 
@@ -374,6 +409,7 @@ export const useFriendStore = defineStore('friend', () => {
     friendLands,
     friendLandsLoading,
     blacklist,
+    stealBlacklist,
     interactRecords,
     interactLoading,
     interactError,
@@ -388,6 +424,8 @@ export const useFriendStore = defineStore('friend', () => {
     fetchFriendDogInfo,
     fetchBlacklist,
     toggleBlacklist,
+    fetchStealBlacklist,
+    toggleStealBlacklist,
     fetchInteractRecords,
     fetchFriendLands,
     operate,

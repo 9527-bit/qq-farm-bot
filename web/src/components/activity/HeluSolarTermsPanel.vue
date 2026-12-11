@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import type { ActivityLabels } from './types'
 import type { HeluDrawReward, HeluSolarTerm, HeluSolarTerms } from '@/stores/activity'
+import { ref } from 'vue'
 import BaseButton from '@/components/ui/BaseButton.vue'
 
 defineProps<{
@@ -9,9 +10,23 @@ defineProps<{
   labels: ActivityLabels
 }>()
 
-defineEmits<{
+const emit = defineEmits<{
   claim: [term: HeluSolarTerm]
+  answer: [payload: { term: HeluSolarTerm, optionIndex: number, expectedQuestion: string }]
 }>()
+
+const expandedQuizTermId = ref<number | null>(null)
+
+function toggleQuiz(termId: number) {
+  expandedQuizTermId.value = expandedQuizTermId.value === termId ? null : termId
+}
+
+function submitAnswer(term: HeluSolarTerm, optionIndex: number) {
+  const question = term.quiz?.question || ''
+  if (!question)
+    return
+  emit('answer', { term, optionIndex, expectedQuestion: question })
+}
 
 const T = {
   currentTerm: '\u5F53\u524D\u8282\u4EE4',
@@ -87,7 +102,7 @@ function previewRewards(items?: HeluDrawReward[]) {
       {{ labels.empty }}
     </div>
 
-    <div v-else class="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3 p-4">
+    <div v-else class="grid grid-cols-1 gap-3 p-4 sm:grid-cols-2 xl:grid-cols-4">
       <article
         v-for="term in solarTerms.terms"
         :key="term.id"
@@ -96,7 +111,11 @@ function previewRewards(items?: HeluDrawReward[]) {
         <div class="relative grid h-24 place-items-center bg-gray-50 dark:bg-gray-900/40">
           <span
             class="absolute left-0 top-0 rounded-br-lg px-2 py-1 text-[10px] font-semibold"
-            :class="term.claimable ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-900/20 dark:text-emerald-300' : 'bg-gray-100 text-gray-500 dark:bg-gray-800 dark:text-gray-300'"
+            :class="term.claimable
+              ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-900/20 dark:text-emerald-300'
+              : term.claimed
+                ? 'bg-blue-50 text-blue-700 dark:bg-blue-900/20 dark:text-blue-300'
+                : 'bg-gray-100 text-gray-500 dark:bg-gray-800 dark:text-gray-300'"
           >
             {{ term.statusLabel }}
           </span>
@@ -139,19 +158,67 @@ function previewRewards(items?: HeluDrawReward[]) {
             {{ T.reward }}: {{ rewardSummary(term.rewards) }}
           </div>
 
-          <div v-if="!term.claimable" class="mt-auto rounded-lg bg-gray-100 px-3 py-2 text-center text-sm text-gray-500 dark:bg-gray-800 dark:text-gray-400">
-            {{ term.statusLabel || T.unavailable }}
+          <div v-if="term.quiz" class="mt-2 border-t border-gray-100 pt-2 dark:border-gray-700/70">
+            <div class="flex items-center justify-between gap-2 text-[11px]">
+              <span
+                class="font-medium"
+                :class="term.quiz.answered
+                  ? 'text-emerald-600 dark:text-emerald-400'
+                  : term.quiz.wrongToday
+                    ? 'text-amber-600 dark:text-amber-400'
+                    : term.quiz.answerable
+                      ? 'text-blue-600 dark:text-blue-400'
+                      : 'text-gray-400'"
+              >
+                {{ term.quiz.answered ? '答题已领取' : term.quiz.wrongToday ? '今日已答错' : term.quiz.answerable ? '节令答题可参与' : '节令题目' }}
+              </span>
+              <button
+                v-if="term.quiz.answerable"
+                type="button"
+                class="text-blue-600 font-medium dark:text-blue-400 hover:underline"
+                @click="toggleQuiz(term.id)"
+              >
+                {{ expandedQuizTermId === term.id ? '收起题目' : '去答题' }}
+              </button>
+            </div>
+            <div v-if="term.quiz.answerable && expandedQuizTermId === term.id" class="mt-2 rounded-lg bg-gray-50 p-2 space-y-1.5 dark:bg-gray-900/50">
+              <div class="text-xs text-gray-800 font-medium leading-5 dark:text-gray-200">
+                {{ term.quiz.question }}
+              </div>
+              <div class="space-y-1">
+                <button
+                  v-for="(option, optIndex) in term.quiz.options"
+                  :key="`${term.id}-opt-${optIndex}`"
+                  type="button"
+                  class="w-full border rounded px-2 py-1.5 text-left text-xs transition"
+                  :disabled="loading || term.quiz.wrongOptions.includes(optIndex)"
+                  :class="term.quiz.wrongOptions.includes(optIndex)
+                    ? 'cursor-not-allowed border-gray-200 bg-gray-100 text-gray-400 line-through dark:border-gray-700 dark:bg-gray-800 dark:text-gray-500'
+                    : 'border-gray-200 bg-white text-gray-700 hover:border-blue-400 hover:bg-blue-50 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-200 dark:hover:border-blue-500 dark:hover:bg-blue-900/30'"
+                  @click="submitAnswer(term, optIndex)"
+                >
+                  {{ option }}
+                </button>
+              </div>
+            </div>
           </div>
-          <BaseButton
-            v-else
-            class="mt-auto w-full"
-            variant="primary"
-            :loading="loading"
-            :disabled="!term.claimable"
-            @click="$emit('claim', term)"
-          >
-            {{ term.claimable ? T.claimReward : (term.statusLabel || T.unavailable) }}
-          </BaseButton>
+
+          <div v-if="!term.claimable" class="mt-auto pt-2">
+            <div class="rounded-lg bg-gray-100 px-3 py-2 text-center text-sm text-gray-500 dark:bg-gray-800 dark:text-gray-400">
+              {{ term.statusLabel || T.unavailable }}
+            </div>
+          </div>
+          <div v-else class="mt-auto pt-2">
+            <BaseButton
+              class="w-full"
+              variant="primary"
+              :loading="loading"
+              :disabled="!term.claimable"
+              @click="$emit('claim', term)"
+            >
+              {{ term.claimable ? T.claimReward : (term.statusLabel || T.unavailable) }}
+            </BaseButton>
+          </div>
         </div>
       </article>
     </div>

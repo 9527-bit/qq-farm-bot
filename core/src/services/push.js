@@ -36,9 +36,21 @@ function flattenValues(input, depth = 0, output = []) {
   return output;
 }
 
+const PUSH_SUCCESS_CODES = new Set(['', '0', 'ok', 'success', '200', '204', 'true']);
+
+function isPushResultSuccess(raw) {
+  if (!raw || typeof raw !== 'object') return false;
+  if (raw.error || raw.ok === false || raw.success === false) return false;
+  const status = String(raw.status ?? raw.Status ?? '').trim().toLowerCase();
+  if (status) return PUSH_SUCCESS_CODES.has(status);
+  const codeValue = raw.code ?? raw.errcode ?? raw.errCode ?? raw.retcode ?? raw.errorCode ?? raw.statusCode;
+  const code = codeValue === undefined || codeValue === null ? '' : String(codeValue).trim().toLowerCase();
+  return PUSH_SUCCESS_CODES.has(code);
+}
+
 function parsePushResult(result) {
   const raw = result && typeof result === 'object' ? result : { data: result };
-  const status = String(raw.status || raw.Status || '').toLowerCase();
+  const status = String(raw.status ?? raw.Status ?? '').trim().toLowerCase();
   const codeValue = raw.code ?? raw.errcode ?? raw.errCode ?? raw.retcode ?? raw.errorCode ?? raw.statusCode;
   const code = codeValue === undefined || codeValue === null ? '' : String(codeValue);
   const msg = firstText(raw, ['msg', 'message', 'errmsg', 'errMsg', 'error_description', 'description'])
@@ -48,10 +60,10 @@ function parsePushResult(result) {
   const valuesText = flattenValues(raw).join(' ');
   const successText = /成功|执行成功|发送成功|ok|success|delivered successfully/i.test(`${msg} ${valuesText}`);
   const failureText = /失败|错误|error|fail|invalid|unauthorized|forbidden|denied/i.test(`${msg} ${status}`);
-  const explicitError = !!raw.error || status === 'error' || status === 'failed' || raw.ok === false || raw.success === false;
+  const explicitStatusFailure = Boolean(status) && !PUSH_SUCCESS_CODES.has(status);
+  const explicitError = !!raw.error || explicitStatusFailure || status === 'error' || status === 'failed' || raw.ok === false || raw.success === false;
   const successFlag = raw.ok === true || raw.success === true || raw.result === 'success';
-  const successCode = code === '' || code === '0' || code === 'ok' || code === 'success' || code === '200' || code === '204';
-  const ok = !explicitError && !failureText && (successFlag || successCode || successText || status === 'success');
+  const ok = !explicitError && !failureText && (successFlag || isPushResultSuccess(raw) || successText);
 
   return {
     ok,
@@ -159,6 +171,7 @@ async function sendSmtpEmail(options = {}) {
 }
 
 module.exports = {
+  isPushResultSuccess,
   sendSmtpEmail,
   sendPushooMessage
 };

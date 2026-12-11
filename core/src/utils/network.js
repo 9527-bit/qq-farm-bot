@@ -34,6 +34,9 @@ const {
     countBlockingQueuedRequests,
     shouldLogRequestPressure,
 } = require('./request-pressure');
+const { TRAFFIC_STATS_LOG_INTERVAL_MS, createTrafficMeter } = require('./traffic-meter');
+const { createStallProbe } = require('./stall-probe');
+const { readSocketQueues } = require('./tcp-queue');
 const { TsdkRuntime } = require('./tsdk-runtime');
 const { isWechatPlatform, getClientVersion, setClientVersionForPlatform } = require('./client-profile');
 const { types: adoptionTypes } = require('./adoption-proto');
@@ -426,28 +429,81 @@ async function waitForGatewayIdle(
     }
 }
 
+const TRAFFIC_ALERT_PEAK_RPS = 8;
+const TRAFFIC_ALERT_BACKLOG = 5;
+const trafficMeter = createTrafficMeter();
+const stallProbe = createStallProbe({ intervalMs: TRAFFIC_STATS_LOG_INTERVAL_MS });
+
+function formatLatency(ms) {
+    if (!Number.isFinite(ms) || ms <= 0) return '0ms';
+    if (ms < 1000) return `${Math.round(ms)}ms`;
+    if (ms < 10000) return `${(ms / 1000).toFixed(2)}s`;
+    return `${Math.round(ms / 1000)}s`;
+}
+
+function formatBytes(bytes) {
+    const n = Number(bytes) || 0;
+    if (n < 1024) return `${n}B`;
+    if (n < 1024 * 1024) return `${Math.round(n / 1024)}KB`;
+    return `${(n / 1024 / 1024).toFixed(1)}MB`;
+}
+
+function describeTcpSocket() {
+    const raw = ws && ws._socket;
+    if (!raw) return 'tcp=无';
+    const parts = [
+        `收=${formatBytes(raw.bytesRead)}`,
+        `发=${formatBytes(raw.bytesWritten)}`,
+        `缓冲=${formatBytes(raw.writableLength || 0)}`,
+    ];
+    const queues = readSocketQueues(raw.localPort, raw.remotePort, raw.remoteAddress);
+    if (queues) {
+        parts.push(`内核tx=${formatBytes(queues.txQueue)}/rx=${formatBytes(queues.rxQueue)}`);
+    }
+    return `TCP(${parts.join(' ')})`;
+}
+
 function describePendingRequests() {
-    if (pendingMeta.size === 0) return 'none';
+    if (pendingMeta.size === 0) return '无';
     const now = Date.now();
     return Array.from(pendingMeta.entries())
         .slice(0, 6)
-        .map(([seq, meta]) => `${meta.methodName || 'unknown'}#${seq}:${Math.max(0, now - (meta.startedAt || now))}ms`)
-        .join(',');
+        .map(([seq, meta]) => `${meta.methodName || 'unknown'} ${formatLatency(Math.max(0, now - (meta.startedAt || now)))}(#${seq})`)
+        .join(' · ');
 }
 
 function describeQueuedRequests() {
-    if (requestQueue.length === 0) return 'none';
+    if (requestQueue.length === 0) return '无';
     return requestQueue
         .slice(0, 8)
         .map(entry => `${describeRequestClassMarker(entry)}${entry.methodName || 'unknown'}`)
-        .join(',');
+        .join(' · ');
 }
 
 function logRequestPressure() {
     const now = Date.now();
     if (!shouldLogRequestPressure(requestQueue, now, lastRequestPressureLogAt)) return;
     lastRequestPressureLogAt = now;
-    logWarn('系统', `Gateway 请求压力: pending=${pendingMeta.size}, queued=${requestQueue.length}, active=${describePendingRequests()}, queuedMethods=${describeQueuedRequests()}`);
+    logWarn('系统', `Gateway 请求压力 · 在途 ${pendingMeta.size} · 排队 ${requestQueue.length} · 活跃 ${describePendingRequests()} · 等待 ${describeQueuedRequests()}`);
+}
+
+function startTrafficStatsLog() {
+    networkScheduler.clear('traffic_stats_interval');
+    networkScheduler.setIntervalTask('traffic_stats_interval', TRAFFIC_STATS_LOG_INTERVAL_MS, () => {
+        const stallReport = stallProbe.tick();
+        if (stallReport) {
+            logWarn('系统', `事件循环停顿 · ${stallProbe.format(stallReport)}`);
+        }
+        const snap = trafficMeter.snapshot(TRAFFIC_STATS_LOG_INTERVAL_MS);
+        if (snap.outbound === 0 && snap.responseIn === 0 && snap.pushIn === 0) return;
+        const backlog = snap.outbound - (snap.responseIn + snap.pushIn);
+        const alert = snap.peakRps >= TRAFFIC_ALERT_PEAK_RPS || backlog >= TRAFFIC_ALERT_BACKLOG || !!stallReport;
+        if (alert) {
+            logWarn('系统', `Gateway 流量异常 · ${trafficMeter.formatWindow(TRAFFIC_STATS_LOG_INTERVAL_MS)} · 在途 ${pendingMeta.size} · 排队 ${requestQueue.length} · ${describeTcpSocket()}`);
+        } else {
+            log('系统', `Gateway 流量 · ${trafficMeter.formatSummary(TRAFFIC_STATS_LOG_INTERVAL_MS)} · 在途 ${pendingMeta.size} · 排队 ${requestQueue.length}`);
+        }
+    });
 }
 
 function takeDispatchableRequest() {
@@ -479,6 +535,7 @@ function drainRequestQueue() {
             methodName: entry.methodName,
             requestClass: entry.requestClass,
             criticalLane: entry.criticalLane,
+            expectedErrorCodes: Array.isArray(entry.options?.expectedErrorCodes) ? entry.options.expectedErrorCodes : null,
             startedAt,
         });
         pendingStartedAt.set(seq, startedAt);
@@ -495,6 +552,9 @@ function drainRequestQueue() {
             else settleQueuedRequest(entry, null, { body, meta });
             drainRequestQueue();
         }, { ...entry.options, sequence: seq }).then((sent) => {
+            if (sent) {
+                trafficMeter.recordOutbound(entry.requestClass, entry.methodName);
+            }
             if (sent || entry.settled) return;
             releasePending();
             settleQueuedRequest(entry, new Error(`发送失败: ${entry.methodName}`));
@@ -612,22 +672,30 @@ function handleMessage(data) {
 
         // Notify
         if (msgType === 3) {
+            trafficMeter.recordInbound('push');
             handleNotify(msg);
             return;
         }
 
         // Response
         if (msgType === 2) {
+            trafficMeter.recordInbound('response');
             const errorCode = toNum(meta.error_code);
             const clientSeqVal = toNum(meta.client_seq);
 
             const cb = pendingCallbacks.get(clientSeqVal);
+            const reqMeta = pendingMeta.get(clientSeqVal);
             if (cb) {
                 pendingCallbacks.delete(clientSeqVal);
                 pendingStartedAt.delete(clientSeqVal);
                 pendingMeta.delete(clientSeqVal);
                 if (errorCode !== 0) {
-                    cb(Object.assign(new Error(`${meta.service_name}.${meta.method_name} 错误: code=${errorCode} ${meta.error_message || ''}`), { name: 'GatewayError', code: errorCode, errorMessage: meta.error_message, serviceName: meta.service_name, methodName: meta.method_name }));
+                    const expectedCodes = reqMeta && Array.isArray(reqMeta.expectedErrorCodes) ? reqMeta.expectedErrorCodes : null;
+                    const expected = !!(expectedCodes && expectedCodes.includes(errorCode));
+                    cb(Object.assign(
+                        new Error(`${meta.service_name}.${meta.method_name} 错误: code=${errorCode} ${meta.error_message || ''}`),
+                        { name: 'GatewayError', code: errorCode, errorMessage: meta.error_message, serviceName: meta.service_name, methodName: meta.method_name, expected }
+                    ));
                 } else {
                     cb(null, msg.body, meta);
                 }
@@ -1007,7 +1075,7 @@ async function sendLogin(onLoginSuccess, deviceProtocol) {
 let lastHeartbeatResponse = Date.now();
 let heartbeatMissCount = 0;
 const HEARTBEAT_TIMEOUT = 30000;
-const MAX_HEARTBEAT_MISS = 3;
+const MAX_HEARTBEAT_MISS = 5;
 
 function getGatewayHealth() {
     const now = Date.now();
@@ -1026,6 +1094,10 @@ function getGatewayHealth() {
     return {
         ...result,
         pending: load.pending,
+        heartbeatMissCount,
+        maxHeartbeatMiss: MAX_HEARTBEAT_MISS,
+        traffic: trafficMeter.snapshot(60000),
+        stall: stallProbe.stats(),
         load,
         queue: {
             active: load.pending,
@@ -1046,12 +1118,15 @@ function startHeartbeat() {
         const timeSinceLastResponse = Date.now() - lastHeartbeatResponse;
         if (timeSinceLastResponse > HEARTBEAT_TIMEOUT) {
             heartbeatMissCount++;
-            logWarn('心跳', `连接可能已断开 (${Math.round(timeSinceLastResponse/1000)}s 无响应, miss=${heartbeatMissCount}/${MAX_HEARTBEAT_MISS}, pending=${pendingCallbacks.size})`);
+            logWarn(
+                '心跳',
+                `连接无响应 ${Math.round(timeSinceLastResponse / 1000)}s · 未响应 ${heartbeatMissCount}/${MAX_HEARTBEAT_MISS} · 在途 ${pendingCallbacks.size} · ${trafficMeter.formatWindow(60000)} · ${describeTcpSocket()} · 停顿 ${stallProbe.summary()}`
+            );
             if (heartbeatMissCount >= MAX_HEARTBEAT_MISS) {
                 if (!ws || ws.readyState !== WebSocket.OPEN) {
                     log('心跳', '连接已关闭，立即重连...');
                 } else {
-                    log('心跳', '心跳超时，关闭连接并重连...');
+                    logWarn('心跳', `心跳连续 ${heartbeatMissCount} 次超时，关闭连接并重连 · 停顿 ${stallProbe.summary()}`);
                     try { ws.close(); } catch { }
                 }
                 networkEvents.emit('disconnect', { code: 'heartbeat_timeout' });
@@ -1063,8 +1138,13 @@ function startHeartbeat() {
 
         const body = buildHeartbeatBody(userState.gid);
         sendMsgAsync('gamepb.userpb.UserService', 'Heartbeat', body, 20000, { priority: 'critical', criticalLane: 'heartbeat' }).then(({ body: replyBody }) => {
+            const hadMiss = heartbeatMissCount;
             lastHeartbeatResponse = Date.now();
             heartbeatMissCount = 0;
+            if (hadMiss > 0) {
+                log('心跳', `心跳已恢复正常（此前连续未响应 ${hadMiss} 次）`);
+                networkEvents.emit('heartbeat_recovered', { previousMisses: hadMiss });
+            }
             try {
                 const reply = types.HeartbeatReply.decode(replyBody);
                 applyServerVersionInfo(reply.version_info);
@@ -1200,6 +1280,14 @@ function connect(code, onLoginSuccess) {
     socket.on('open', async () => {
         reconnectAttempts = 0;
         try {
+            if (socket._socket && typeof socket._socket.setKeepAlive === 'function') {
+                socket._socket.setKeepAlive(true, 15000);
+            }
+        } catch { }
+        trafficMeter.reset();
+        stallProbe.reset();
+        startTrafficStatsLog();
+        try {
             await startSecurityRuntime(deviceProtocol);
             await sendLogin(onLoginSuccess, deviceProtocol);
         } catch (error) {
@@ -1299,4 +1387,5 @@ module.exports = {
     applyServerVersionInfo,
     networkEvents,
     handleMessage,
+    MAX_HEARTBEAT_MISS,
 };

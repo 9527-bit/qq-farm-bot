@@ -57,10 +57,24 @@ async function waterLand(landIds) {
   return sendPlantRequest(types.WaterLandRequest, types.WaterLandReply, 'WaterLand', landIds, userState.gid);
 }
 
-/** 一键务农（浇水/除草/除虫） */
-async function farming(landIds) {
+/** 一键务农（浇水/除草/除虫，可选顺带清理农场级社交道具） */
+async function farming(landIds, clearSocialItemIds = []) {
   const userState = getUserState();
-  return sendPlantRequest(types.FarmingRequest, types.FarmingReply, 'Farming', landIds, userState.gid);
+  const socialIds = Array.isArray(clearSocialItemIds)
+    ? clearSocialItemIds.map(id => toLong(id)).filter(Boolean)
+    : [];
+  if (socialIds.length === 0) {
+    return sendPlantRequest(types.FarmingRequest, types.FarmingReply, 'Farming', landIds, userState.gid);
+  }
+  const payload = types.FarmingRequest.encode(types.FarmingRequest.create({
+    land_ids: landIds,
+    host_gid: toLong(userState.gid),
+    host_type: 0,
+    reason: 0,
+    clear_farm_social_item_ids: socialIds,
+  })).finish();
+  const { body } = await sendMsgAsync('gamepb.plantpb.PlantService', 'Farming', payload);
+  return types.FarmingReply.decode(body);
 }
 
 /** 除草 */

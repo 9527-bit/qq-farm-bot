@@ -288,17 +288,12 @@ async function fetchFriendsList() {
     const accountId = process.env.FARM_ACCOUNT_ID || '';
     const dogInfoCache = accountId ? readFriendDogInfoCache(accountId) : null;
 
+    const seenGids = new Set();
     const friends = rawFriends
       .filter(friend => {
-        // Exclude self
-        if (toNum(friend.gid) === userState.gid) return false;
-        // Exclude fake NPC
-        if (
-          (friend.name === '小小农夫' || friend.remark === '小小农夫') &&
-          toNum(friend.level) === 1
-        ) {
-          return false;
-        }
+        const gid = toNum(friend && friend.gid);
+        if (gid <= 0 || gid === userState.gid || seenGids.has(gid)) return false;
+        seenGids.add(gid);
         return true;
       })
       .map(friend => {

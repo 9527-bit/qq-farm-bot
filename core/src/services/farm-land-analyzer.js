@@ -1,5 +1,5 @@
 const { PlantPhase, PHASE_NAMES } = require('../config/config');
-const { getPlantName, getPlantExp, getPlantById, getPlantGrowTime, getPlantGrowPhases, getSeedImageBySeedId, getMutantDisplayPlantId, getMutantPlantImageByPhase, getMutantEffectsByIds } = require('../config/gameConfig');
+const { getPlantName, getPlantExp, getPlantById, getPlantGrowTime, getPlantGrowPhases, getSeedImageBySeedId, getMutantDisplayPlantId, getMutantPlantImageByPhase, getMutantEffectsByIds, getItemById } = require('../config/gameConfig');
 const { toNum, toTimeSec, getServerTimeSec, logWarn } = require('../utils/utils');
 const { getAllLands } = require('./farm-api');
 
@@ -457,10 +457,55 @@ function getQixiDewStatus(plant) {
   };
 }
 
+function isOwnerCleanableFarmSocialItem(itemId) {
+  const info = getItemById(Number(itemId));
+  if (!info || typeof info !== 'object') return false;
+  if (Number(info.type) !== 23 || Number(info.can_use) <= 0) return false;
+  if (String(info.interaction_type || '').trim()) return false;
+  const text = `${String(info.desc || '')} ${String(info.effectDesc || '')}`;
+  return /放置|放出/.test(text);
+}
+
+function extractRawFarmSocialEvents(eventsOrReply) {
+  if (Array.isArray(eventsOrReply)) return eventsOrReply;
+  if (Array.isArray(eventsOrReply?.farm_social_events)) return eventsOrReply.farm_social_events;
+  if (Array.isArray(eventsOrReply?.social_events)) return eventsOrReply.social_events;
+  return [];
+}
+
+function getCleanableFarmSocialEventItemIds(eventsOrReply) {
+  const events = extractRawFarmSocialEvents(eventsOrReply);
+  return [...new Set(events
+    .map(event => toNum(event?.item_id))
+    .filter(itemId => itemId > 0 && isOwnerCleanableFarmSocialItem(itemId)))];
+}
+
+function buildFarmSocialEventDetails(eventsOrReply) {
+  const events = extractRawFarmSocialEvents(eventsOrReply);
+  return events.map((event) => {
+    const itemId = toNum(event?.item_id);
+    if (itemId <= 0) return null;
+    const info = getItemById(itemId) || {};
+    const visitorGid = toNum(event?.owner_id ?? event?.visitor_gid);
+    const occurredAt = toNum(event?.put_time ?? event?.timestamp);
+    const expiresAt = toNum(event?.expire_at ?? event?.expire_time);
+    return {
+      itemId: String(itemId),
+      itemName: String(info.name || `物品${itemId}`),
+      activityId: info.activity_id == null ? '' : String(info.activity_id),
+      visitorGid: visitorGid > 0 ? String(visitorGid) : '',
+      occurredAt: occurredAt > 0 ? String(occurredAt) : '0',
+      expiresAt: expiresAt > 0 ? String(expiresAt) : '0',
+      cleanable: isOwnerCleanableFarmSocialItem(itemId),
+    };
+  }).filter(Boolean);
+}
+
 async function getLandsDetail() {
   try {
     const landsReply = await getAllLands();
-    const result = { lands: [], summary: {} };
+    const socialEvents = buildFarmSocialEventDetails(landsReply);
+    const result = { lands: [], summary: {}, socialEvents };
     if (!landsReply.lands) return result;
 
     const serverTime = getServerTimeSec();
@@ -597,9 +642,9 @@ async function getLandsDetail() {
       });
     }
 
-    return { lands: details, summary: summarizeLandDetails(details) };
+    return { lands: details, summary: summarizeLandDetails(details), socialEvents };
   } catch {
-    return { lands: [], summary: {} };
+    return { lands: [], summary: {}, socialEvents: [] };
   }
 }
 
@@ -631,6 +676,9 @@ module.exports = {
   getPlantMutantConfigIds,
   getDisplayLandContext,
   isOccupiedSlaveLand,
+  isOwnerCleanableFarmSocialItem,
+  getCleanableFarmSocialEventItemIds,
+  buildFarmSocialEventDetails,
   analyzeLands,
   resolveRemovableHarvestedLands,
   getQixiDewStatus,

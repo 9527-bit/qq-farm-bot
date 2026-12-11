@@ -24,8 +24,8 @@ function makeRes() {
 
 test('89-version data, assets, client versions, and dual TSDK builds are intact', async () => {
   const { DEFAULT_CLIENT_VERSION, DEFAULT_WX_CLIENT_VERSION } = require('../src/config/config');
-  assert.equal(DEFAULT_CLIENT_VERSION, '1.17.1.14_20261117');
-  assert.equal(DEFAULT_WX_CLIENT_VERSION, '1.17.1.14_20261117');
+  assert.equal(DEFAULT_CLIENT_VERSION, '1.18.0.6_20261201');
+  assert.equal(DEFAULT_WX_CLIENT_VERSION, '1.18.0.6_20261201');
 
   const gameConfig = require('../src/config/gameConfig');
   gameConfig.loadConfigs();
@@ -77,8 +77,8 @@ test('89-version data, assets, client versions, and dual TSDK builds are intact'
   assert.ok(illustratedIds.has(4053301), '金魔方 illustrated entry');
 
   const { TsdkRuntime, TSDK_BUILDS } = require('../src/utils/tsdk-adoption-runtime');
-  assert.equal(TSDK_BUILDS.qq.version, 'v3.9.0.1796042371');
-  assert.equal(TSDK_BUILDS.wx.version, 'v3.9.0.1796041765');
+  assert.equal(TSDK_BUILDS.qq.version, 'v3.9.0.1796373278');
+  assert.equal(TSDK_BUILDS.wx.version, 'v3.9.0.1796372452');
 
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tsdk-20261201-'));
   try {

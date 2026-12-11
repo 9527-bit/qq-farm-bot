@@ -88,6 +88,39 @@ export interface MysteryShopHistoryRecord extends Omit<MysteryShopOffer, 'active
   source: 'manual' | 'auto'
 }
 
+export interface RareShopSlot {
+  index: number
+  remaining: number
+  totalLimit: number
+  boughtCount: number
+  discount: string
+  discountText: string
+  available: boolean
+  affordable: boolean | null
+  status: 'available' | 'insufficient' | 'sold_out' | 'unavailable'
+  reward: {
+    id: number
+    name: string
+    image?: string
+    count: number
+  }
+  price: {
+    id: number
+    name: string
+    count: number
+    balance: number | null
+  }
+}
+
+export interface RareShopData {
+  status: number
+  adRemaining: number
+  adUnitId: number
+  nextRefreshTime: number
+  goods: RareShopSlot[]
+  refreshOptions: Array<{ id: number, count: number, costId: number, costCount: number }>
+}
+
 export const useShopStore = defineStore('shop', () => {
   const seeds = ref<ShopSeedItem[]>([])
   const pets = ref<ShopPetItem[]>([])
@@ -96,18 +129,22 @@ export const useShopStore = defineStore('shop', () => {
   const mysteryOffer = ref<MysteryShopOffer | null>(null)
   const mysteryOfferAccountId = ref('')
   const mysteryHistory = ref<MysteryShopHistoryRecord[]>([])
+  const rare = ref<RareShopData | null>(null)
 
   const loading = ref(false)
   const petLoading = ref(false)
   const decorationLoading = ref(false)
   const mallLoading = ref(false)
   const mysteryLoading = ref(false)
+  const rareLoading = ref(false)
+  const rarePurchasingIndex = ref<number | null>(null)
 
   const error = ref('')
   const petError = ref('')
   const decorationError = ref('')
   const mallError = ref('')
   const mysteryError = ref('')
+  const rareError = ref('')
 
   const userGold = ref(0)
   const userGoldBean = ref(0)
@@ -119,6 +156,7 @@ export const useShopStore = defineStore('shop', () => {
   let decorationRequestId = 0
   let mallRequestId = 0
   let mysteryRequestId = 0
+  let rareRequestId = 0
 
   function clearShopData() {
     seeds.value = []
@@ -128,16 +166,20 @@ export const useShopStore = defineStore('shop', () => {
     mysteryOffer.value = null
     mysteryOfferAccountId.value = ''
     mysteryHistory.value = []
+    rare.value = null
     loading.value = false
     petLoading.value = false
     decorationLoading.value = false
     mallLoading.value = false
     mysteryLoading.value = false
+    rareLoading.value = false
+    rarePurchasingIndex.value = null
     error.value = ''
     petError.value = ''
     decorationError.value = ''
     mallError.value = ''
     mysteryError.value = ''
+    rareError.value = ''
     userGold.value = 0
     userGoldBean.value = 0
     userTicket.value = 0
@@ -358,6 +400,66 @@ export const useShopStore = defineStore('shop', () => {
     return data
   }
 
+  async function fetchRareShop(accountId: string) {
+    if (!accountId)
+      return
+    const requestedId = String(accountId)
+    const requestId = ++rareRequestId
+    rareLoading.value = true
+    rareError.value = ''
+    try {
+      const { data } = await api.get('/api/rare-shop', {
+        headers: { 'x-account-id': accountId },
+      })
+      if (requestId !== rareRequestId || !isCurrentAccount(requestedId))
+        return
+      if (data.ok)
+        rare.value = data.data || null
+      else
+        rareError.value = data.error || '获取稀有商店失败'
+    }
+    catch (err: any) {
+      if (requestId === rareRequestId && isCurrentAccount(requestedId))
+        rareError.value = err?.response?.data?.error || err.message || '获取稀有商店失败'
+    }
+    finally {
+      if (requestId === rareRequestId)
+        rareLoading.value = false
+    }
+  }
+
+  async function purchaseRareShop(accountId: string, slot: RareShopSlot, count: number) {
+    if (!accountId || rarePurchasingIndex.value !== null)
+      return { ok: false, error: '当前不可购买' }
+    rarePurchasingIndex.value = slot.index
+    try {
+      const { data } = await api.post('/api/rare-shop/purchase', {
+        index: slot.index,
+        count,
+        expected: {
+          itemId: slot.reward.id,
+          priceId: slot.price.id,
+          price: slot.price.count,
+        },
+      }, {
+        headers: { 'x-account-id': accountId },
+      })
+      if (data?.ok) {
+        if (data.data?.shop && isCurrentAccount(accountId))
+          rare.value = data.data.shop
+        else
+          await fetchRareShop(accountId)
+      }
+      return data
+    }
+    catch (err: any) {
+      return { ok: false, error: err?.response?.data?.error || err.message || '购买稀有种子失败' }
+    }
+    finally {
+      rarePurchasingIndex.value = null
+    }
+  }
+
   async function refreshAll(accountId: string) {
     await Promise.all([
       fetchSeeds(accountId),
@@ -366,6 +468,7 @@ export const useShopStore = defineStore('shop', () => {
       fetchMall(accountId),
       fetchMysteryShop(accountId),
       fetchMysteryHistory(accountId),
+      fetchRareShop(accountId),
     ])
   }
 
@@ -377,16 +480,20 @@ export const useShopStore = defineStore('shop', () => {
     mysteryOffer,
     mysteryOfferAccountId,
     mysteryHistory,
+    rare,
     loading,
     petLoading,
     decorationLoading,
     mallLoading,
     mysteryLoading,
+    rareLoading,
+    rarePurchasingIndex,
     error,
     petError,
     decorationError,
     mallError,
     mysteryError,
+    rareError,
     userGold,
     userGoldBean,
     userTicket,
@@ -398,6 +505,8 @@ export const useShopStore = defineStore('shop', () => {
     fetchMall,
     fetchMysteryShop,
     fetchMysteryHistory,
+    fetchRareShop,
+    purchaseRareShop,
     refreshAll,
     buyGoods,
     buyMallGoods,

@@ -58,7 +58,10 @@ async function sendOfflineReminderTest(config) {
     return { error: "推送 token 不能为空" };
   }
 
-  const ts = new Date().toISOString().replace("T", " ").slice(0, 19);
+  const ts = new Date().toLocaleString("sv-SE", {
+    timeZone: "Asia/Shanghai",
+    hour12: false,
+  });
   return sendPushooMessage({
     channel,
     endpoint,
@@ -139,6 +142,14 @@ function buildSettingsPayload(store, accountId, currentUser) {
       accountId && typeof store.getBagSeedFallbackStrategy === "function"
         ? store.getBagSeedFallbackStrategy(accountId)
         : "level",
+    stealBlacklist:
+      accountId && typeof store.getStealBlacklist === "function"
+        ? store.getStealBlacklist(accountId)
+        : [],
+    stealMatureDelayMinutes:
+      accountId && typeof store.getStealMatureDelayMinutes === "function"
+        ? store.getStealMatureDelayMinutes(accountId)
+        : 0,
     ui: store.getUI(),
     offlineReminder:
       store.getOfflineReminder && currentUser

@@ -17,6 +17,17 @@ function registerAdminWishShareActivityRoutes({ app, provider, getAccountIdFromR
       res.json(await provider.claimSolarTermsReward(accountId, Number(req.body?.termId) || 0));
     } catch (error) { sendProviderError(res, error); }
   });
+  app.post('/api/activity/solar-terms/answer', async (req, res) => {
+    const accountId = getAuthorizedAccountId(req, res, { getAccountIdFromRequest, canAccessAccount });
+    if (!accountId) return;
+    try {
+      if (!requireConnectedAccount(res, provider, accountId, '账号未运行')) return;
+      const { normalizeSolarAnswerInput } = require('../services/solar-term-quiz');
+      const normalized = normalizeSolarAnswerInput(req.body);
+      if (!normalized.ok) return res.status(400).json({ ok: false, error: normalized.reason });
+      res.json(await provider.answerSolarTermQuiz(accountId, normalized.termId, normalized.optionIndex, normalized.expectedQuestion));
+    } catch (error) { sendProviderError(res, error); }
+  });
   app.get('/api/activity/milk-tea', async (req, res) => {
     const accountId = getAuthorizedAccountId(req, res, { getAccountIdFromRequest, canAccessAccount });
     if (!accountId) return;

@@ -19,43 +19,75 @@ const activeIndex = ref(-1)
 const isOpen = ref(false)
 const containerRef = ref<HTMLElement | null>(null)
 const triggerRef = ref<HTMLElement | null>(null)
+const listboxRef = ref<HTMLElement | null>(null)
 const dropdownDirection = ref<'down' | 'up'>('down')
-const dropdownMaxHeight = ref(240)
+const dropdownStyle = ref<Record<string, string>>({})
 
 const selectedLabel = computed(() => {
   const selected = props.options?.find(opt => opt.value === model.value)
   return selected ? selected.label : (props.placeholder || '请选择')
 })
 
+const MIN_LISTBOX_WIDTH = 180
+const PREFERRED_HEIGHT = 320
+const VIEWPORT_MARGIN = 8
+const TRIGGER_GAP = 6
+
 function updateDropdownPlacement() {
   const trigger = triggerRef.value
   if (!trigger)
     return
 
-  const triggerRect = trigger.getBoundingClientRect()
+  const rect = trigger.getBoundingClientRect()
   const viewportHeight = window.innerHeight || document.documentElement.clientHeight
-  const gap = 8
-  const preferredHeight = 240
-  const spaceBelow = viewportHeight - triggerRect.bottom - gap
-  const spaceAbove = triggerRect.top - gap
-  const shouldOpenUp = spaceBelow < preferredHeight && spaceAbove > spaceBelow
+  const viewportWidth = window.innerWidth || document.documentElement.clientWidth
+  const spaceBelow = viewportHeight - rect.bottom - TRIGGER_GAP - VIEWPORT_MARGIN
+  const spaceAbove = rect.top - TRIGGER_GAP - VIEWPORT_MARGIN
+  const shouldOpenUp = spaceBelow < 240 && spaceAbove > spaceBelow
   const availableHeight = shouldOpenUp ? spaceAbove : spaceBelow
+  const maxHeight = Math.max(120, Math.min(PREFERRED_HEIGHT, Math.floor(availableHeight)))
+  const width = Math.min(Math.max(rect.width, MIN_LISTBOX_WIDTH), viewportWidth - VIEWPORT_MARGIN * 2)
+  const left = Math.min(Math.max(rect.left, VIEWPORT_MARGIN), viewportWidth - width - VIEWPORT_MARGIN)
 
   dropdownDirection.value = shouldOpenUp ? 'up' : 'down'
-  dropdownMaxHeight.value = Math.max(0, Math.min(preferredHeight, Math.floor(availableHeight)))
+  dropdownStyle.value = shouldOpenUp
+    ? {
+        left: `${Math.round(left)}px`,
+        bottom: `${Math.round(viewportHeight - rect.top + TRIGGER_GAP)}px`,
+        width: `${Math.round(width)}px`,
+        maxHeight: `${maxHeight}px`,
+      }
+    : {
+        left: `${Math.round(left)}px`,
+        top: `${Math.round(rect.bottom + TRIGGER_GAP)}px`,
+        width: `${Math.round(width)}px`,
+        maxHeight: `${maxHeight}px`,
+      }
+}
+
+function scrollActiveIntoView() {
+  const listbox = listboxRef.value
+  if (!listbox || activeIndex.value < 0)
+    return
+  listbox.querySelector<HTMLElement>(`[data-index="${activeIndex.value}"]`)?.scrollIntoView({ block: 'nearest' })
 }
 
 async function toggleDropdown() {
   if (props.disabled)
     return
-  isOpen.value = !isOpen.value
   if (isOpen.value) {
-    await nextTick()
-    updateDropdownPlacement()
-    activeIndex.value = props.options?.findIndex(opt => opt.value === model.value && !opt.disabled) ?? -1
-    if (activeIndex.value < 0)
-      activeIndex.value = props.options?.findIndex(opt => !opt.disabled) ?? -1
+    isOpen.value = false
+    return
   }
+  updateDropdownPlacement()
+  isOpen.value = true
+  await nextTick()
+  updateDropdownPlacement()
+  activeIndex.value = props.options?.findIndex(opt => opt.value === model.value && !opt.disabled) ?? -1
+  if (activeIndex.value < 0)
+    activeIndex.value = props.options?.findIndex(opt => !opt.disabled) ?? -1
+  await nextTick()
+  scrollActiveIntoView()
 }
 
 function selectOption(value: string | number) {
@@ -90,19 +122,37 @@ async function onKeydown(event: KeyboardEvent) {
   if (!enabled.length)
     return
   const current = enabled.indexOf(activeIndex.value)
-  if (event.key === 'Home')
+  if (event.key === 'Home') {
     activeIndex.value = enabled[0]!
-  else if (event.key === 'End')
+  }
+  else if (event.key === 'End') {
     activeIndex.value = enabled[enabled.length - 1]!
-  else if (event.key === 'ArrowDown' || event.key === 'ArrowUp')
+  }
+  else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
     activeIndex.value = enabled[(current + (event.key === 'ArrowDown' ? 1 : -1) + enabled.length) % enabled.length]!
+  }
   else {
     const option = props.options?.[activeIndex.value]
     if (option && !option.disabled)
       selectOption(option.value)
   }
   await nextTick()
-  document.getElementById(`${selectId}-option-${activeIndex.value}`)?.scrollIntoView({ block: 'nearest' })
+  scrollActiveIntoView()
+}
+
+function onWheel(event: WheelEvent) {
+  const listbox = listboxRef.value
+  if (!listbox)
+    return
+  const delta = event.deltaY
+  if (!delta)
+    return
+  const atTop = listbox.scrollTop <= 0
+  const atBottom = Math.ceil(listbox.scrollTop + listbox.clientHeight) >= listbox.scrollHeight - 1
+  if ((delta < 0 && atTop) || (delta > 0 && atBottom))
+    return
+  event.preventDefault()
+  listbox.scrollTop += delta
 }
 
 watch(() => props.options, () => {
@@ -121,14 +171,20 @@ function onFocusout(event: FocusEvent) {
 }
 
 function closeDropdown(e: MouseEvent) {
-  if (containerRef.value && !containerRef.value.contains(e.target as Node)) {
+  const target = e.target as Node
+  if (listboxRef.value?.contains(target))
+    return
+  if (containerRef.value && !containerRef.value.contains(target)) {
     isOpen.value = false
   }
 }
 
-function handleViewportChange() {
-  if (isOpen.value)
-    updateDropdownPlacement()
+function handleViewportChange(event?: Event) {
+  if (!isOpen.value)
+    return
+  if (event && listboxRef.value?.contains(event.target as Node))
+    return
+  updateDropdownPlacement()
 }
 
 onMounted(() => {
@@ -145,12 +201,11 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <div ref="containerRef" @focusout="onFocusout" class="flex flex-col gap-1.5">
+  <div ref="containerRef" class="flex flex-col gap-1.5" @focusout="onFocusout">
     <label v-if="label" :id="`${selectId}-label`" :for="selectId" class="text-sm text-gray-700 font-medium dark:text-gray-300">
       {{ label }}
     </label>
     <div class="relative">
-      <!-- Trigger -->
       <button
         :id="selectId"
         ref="triggerRef"
@@ -163,67 +218,75 @@ onUnmounted(() => {
         :aria-labelledby="label ? `${selectId}-label` : undefined"
         :aria-label="!label ? placeholder || '请选择' : undefined"
         :aria-activedescendant="isOpen && activeIndex >= 0 ? `${selectId}-option-${activeIndex}` : undefined"
-        @keydown="onKeydown"
         class="base-select-trigger w-full flex cursor-pointer items-center justify-between border border-gray-200 rounded-lg px-3 py-2 text-sm outline-none transition-colors duration-150 dark:border-gray-700 dark:text-white"
         :class="{
           'bg-gray-50 text-gray-400 cursor-not-allowed dark:bg-gray-800/50': disabled,
           'is-open': isOpen,
         }"
+        @keydown="onKeydown"
         @click="toggleDropdown"
       >
         <span class="truncate">{{ selectedLabel }}</span>
         <div class="i-carbon-chevron-down text-lg text-gray-400 transition-transform duration-200" :class="{ 'rotate-180': isOpen }" />
       </button>
 
-      <!-- Dropdown Menu -->
-      <Transition name="select-popover">
-        <div
-          v-if="isOpen"
-          :id="`${selectId}-listbox`"
-          role="listbox"
-          :aria-label="label || placeholder || '请选择'"
-          class="glass-panel absolute left-0 right-0 z-[70] overflow-auto rounded-lg py-1"
-          :class="dropdownDirection === 'up' ? 'bottom-full mb-1' : 'top-full mt-1'"
-          :style="{ maxHeight: `${dropdownMaxHeight}px`, transformOrigin: dropdownDirection === 'up' ? 'bottom center' : 'top center' }"
-        >
-          <template v-if="options?.length">
-            <div
-              v-for="(opt, index) in options"
-              :key="opt.value"
-              :id="`${selectId}-option-${index}`"
-              role="option"
-              :aria-selected="model === opt.value"
-              :aria-disabled="!!opt.disabled"
-              @pointerdown.prevent
-              @mouseenter="!opt.disabled && (activeIndex = index)"
-              class="cursor-pointer px-3 py-2 text-sm transition-colors hover:bg-gray-100 dark:hover:bg-gray-700/50"
-              :class="{
-                'text-primary': model === opt.value,
-                'is-active': activeIndex === index,
-                'text-gray-400 cursor-not-allowed hover:bg-transparent dark:text-gray-500': opt.disabled,
-                'text-gray-700 dark:text-gray-200': model !== opt.value && !opt.disabled,
-              }"
-              @click="!opt.disabled && selectOption(opt.value)"
-            >
-              <slot name="option" :option="opt" :selected="model === opt.value">
-                {{ opt.label }}
-              </slot>
+      <!-- 挂到 body，避免被弹窗 overflow-hidden 裁切 -->
+      <Teleport to="body">
+        <Transition name="select-popover">
+          <div
+            v-if="isOpen"
+            :id="`${selectId}-listbox`"
+            ref="listboxRef"
+            role="listbox"
+            :aria-label="label || placeholder || '请选择'"
+            class="glass-panel fixed z-[80] overflow-y-auto overscroll-contain rounded-lg py-1"
+            :style="[dropdownStyle, { transformOrigin: dropdownDirection === 'up' ? 'bottom center' : 'top center' }]"
+            @wheel="onWheel"
+          >
+            <template v-if="options?.length">
+              <div
+                v-for="(opt, index) in options"
+                :id="`${selectId}-option-${index}`"
+                :key="opt.value"
+                :data-index="index"
+                role="option"
+                :aria-selected="model === opt.value"
+                :aria-disabled="!!opt.disabled"
+                class="cursor-pointer px-3 py-2 text-sm transition-colors hover:bg-gray-100 dark:hover:bg-gray-700/50"
+                :class="{
+                  'text-primary': model === opt.value,
+                  'is-active': activeIndex === index,
+                  'text-gray-400 cursor-not-allowed hover:bg-transparent dark:text-gray-500': opt.disabled,
+                  'text-gray-700 dark:text-gray-200': model !== opt.value && !opt.disabled,
+                }"
+                @pointerdown.prevent
+                @mouseenter="!opt.disabled && (activeIndex = index)"
+                @click="!opt.disabled && selectOption(opt.value)"
+              >
+                <slot name="option" :option="opt" :selected="model === opt.value">
+                  {{ opt.label }}
+                </slot>
+              </div>
+            </template>
+            <div v-else class="px-3 py-2 text-center text-sm text-gray-400">
+              暂无选项
             </div>
-          </template>
-          <div v-else class="px-3 py-2 text-center text-sm text-gray-400">
-            暂无选项
           </div>
-        </div>
-      </Transition>
+        </Transition>
+      </Teleport>
     </div>
   </div>
 </template>
 
 <style scoped>
-.select-popover-enter-active, .select-popover-leave-active {
-  transition: transform 100ms ease-out, opacity 100ms ease-out;
+.select-popover-enter-active,
+.select-popover-leave-active {
+  transition:
+    transform 100ms ease-out,
+    opacity 100ms ease-out;
 }
-.select-popover-enter-from, .select-popover-leave-to {
+.select-popover-enter-from,
+.select-popover-leave-to {
   opacity: 0;
   transform: scale(0.98);
 }

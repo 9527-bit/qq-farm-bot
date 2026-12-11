@@ -466,10 +466,18 @@ test('store defaults yishuhuanfu switches off and disables them outside the incl
             assert.equal(value, false);
         }
 
-        // 模拟活动结束时历史开关处于开启状态：persistInactiveActivityAutomation 必须落盘关闭
-        const changed = store.persistInactiveActivityAutomation(YSHF_END_TIME_SEC + 1);
-        assert.ok(changed.includes('acc-yishu'));
-        const savedOnDisk = JSON.parse(fs.readFileSync(path.join(tmpDir, 'store.json'), 'utf8'));
+        // 模拟活动结束时历史开关处于开启状态：重载历史配置后 persistInactiveActivityAutomation 必须把关闭状态落盘
+        const seededPath = path.join(tmpDir, 'store.json');
+        const seeded = JSON.parse(fs.readFileSync(seededPath, 'utf8'));
+        seeded.accountConfigs['acc-yishu'].automation.yishu_claim_seed = true;
+        seeded.accountConfigs['acc-yishu'].automation.yishu_auto_sell = true;
+        fs.writeFileSync(seededPath, JSON.stringify(seeded, null, 2), 'utf8');
+        delete require.cache[storePath];
+        const reloadedStore = require('../src/models/store');
+        assert.equal(reloadedStore.getAutomation('acc-yishu').yishu_claim_seed, false);
+        assert.equal(reloadedStore.getAutomation('acc-yishu').yishu_auto_sell, false);
+        reloadedStore.persistInactiveActivityAutomation(YSHF_END_TIME_SEC + 1);
+        const savedOnDisk = JSON.parse(fs.readFileSync(seededPath, 'utf8'));
         assert.equal(savedOnDisk.accountConfigs['acc-yishu'].automation.yishu_claim_seed, false);
         assert.equal(savedOnDisk.accountConfigs['acc-yishu'].automation.yishu_auto_sell, false);
     } finally {

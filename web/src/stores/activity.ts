@@ -77,18 +77,29 @@ export interface HeluSeasonPassport {
   warning?: string
 }
 
+export interface SolarTermQuizView {
+  question: string
+  options: string[]
+  answerable: boolean
+  answered: boolean
+  wrongToday: boolean
+  wrongOptions: number[]
+}
+
 export interface HeluSolarTerm {
   id: number
   title: string
   status: number
   statusLabel: string
   claimable: boolean
+  claimed?: boolean
   claimStatusKnown?: boolean
   claimActive?: boolean
   wineActive?: boolean
   startTime: number
   endTime: number
   rewards: HeluDrawReward[]
+  quiz?: SolarTermQuizView | null
 }
 
 export interface HeluSolarTerms {
@@ -449,7 +460,8 @@ export const useActivityStore = defineStore('activity', () => {
     wishSignLoading.value = true
     try {
       const { data } = await api.get('/api/activity/wish-sign', { headers: { 'x-account-id': accountId } })
-      if (data.ok && isCurrentAccount(String(accountId))) wishSignActivity.value = data.activity || null
+      if (data.ok && isCurrentAccount(String(accountId)))
+        wishSignActivity.value = data.activity || null
       return data
     }
     finally { wishSignLoading.value = false }
@@ -459,7 +471,8 @@ export const useActivityStore = defineStore('activity', () => {
     shareRewardLoading.value = true
     try {
       const { data } = await api.get('/api/activity/share-reward', { headers: { 'x-account-id': accountId } })
-      if (data.ok && isCurrentAccount(String(accountId))) shareRewardActivity.value = data.activity || null
+      if (data.ok && isCurrentAccount(String(accountId)))
+        shareRewardActivity.value = data.activity || null
       return data
     }
     finally { shareRewardLoading.value = false }

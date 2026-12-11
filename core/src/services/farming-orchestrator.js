@@ -6,7 +6,7 @@ const { isAutomationOn, getAutomation, getPrioritize2x2Crops } = require('../mod
 const { recordOperation } = require('./stats');
 const { createScheduler } = require('./scheduler');
 const { getAllLands, harvest, farming, unlockLand, upgradeLand } = require('./farm-api');
-const { analyzeLands, resolveRemovableHarvestedLands } = require('./farm-land-analyzer');
+const { analyzeLands, resolveRemovableHarvestedLands, getCleanableFarmSocialEventItemIds } = require('./farm-land-analyzer');
 const { runFertilizerByConfig } = require('./farm-fertilizer');
 const { autoPlantEmptyLands } = require('./planting-service');
 const { startFertilizerBuyCheckTimer, stopFertilizerBuyCheckTimer } = require('./farm-scheduler');
@@ -93,20 +93,27 @@ async function runFarmOperationUnlocked(opType) {
 
   const actions = [];
 
-  // ── 一键务农（浇水/除草/除虫）──
+  // ── 一键务农（浇水/除草/除虫/可选农场互动道具清理）──
   if (opType === 'all' || opType === 'clear') {
     const skipOwnWeedBug = opType === 'all' && isAutomationOn('skip_own_weed_bug');
+    const skipAutoSocialCleanup = opType === 'all' && isAutomationOn('skip_auto_social_cleanup');
+    const socialEventItemIds = skipAutoSocialCleanup ? [] : getCleanableFarmSocialEventItemIds(landsReply);
     const ordinaryLandIds = skipOwnWeedBug
       ? [...analysis.needWater]
       : [...analysis.needWeed, ...analysis.needBug, ...analysis.needWater];
     const goldenBugLandIds = isAutomationOn('golden_bug_clear')
       ? analysis.needGoldenBug
       : [];
-    const farmingLandIds = [...new Set([...ordinaryLandIds, ...goldenBugLandIds])];
+    let farmingLandIds = [...new Set([...ordinaryLandIds, ...goldenBugLandIds])];
+
+    if (socialEventItemIds.length > 0 && farmingLandIds.length === 0) {
+      const fallbackLandId = analysis.growing[0] || analysis.harvestable[0] || analysis.dead[0] || 0;
+      if (fallbackLandId > 0) farmingLandIds = [fallbackLandId];
+    }
 
     if (farmingLandIds.length > 0) {
       try {
-        await farming(farmingLandIds);
+        await farming(farmingLandIds, socialEventItemIds);
         const parts = [];
         if (!skipOwnWeedBug && analysis.needWeed.length > 0) parts.push(`草${analysis.needWeed.length}`);
         if (!skipOwnWeedBug && analysis.needBug.length > 0) parts.push(`虫${analysis.needBug.length}`);
@@ -114,6 +121,9 @@ async function runFarmOperationUnlocked(opType) {
         if (goldenBugLandIds.length > 0) {
           parts.push(`黄金虫${goldenBugLandIds.length}`);
           recordOperation('goldenBugClear', goldenBugLandIds.length);
+        }
+        if (socialEventItemIds.length > 0) {
+          parts.push(`互动道具${socialEventItemIds.length}`);
         }
         actions.push(`一键务农${parts.join('/')}`);
         recordOperation('farming', farmingLandIds.length);

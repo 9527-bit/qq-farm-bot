@@ -228,6 +228,73 @@ function registerAdminFriendRoutes({
     });
   });
 
+  app.get("/api/steal-blacklist", async (req, res) => {
+    const accountId = getAccountOrRespond(req, res, access);
+    if (!accountId) return;
+
+    const stealBlacklist = store.getStealBlacklist
+      ? store.getStealBlacklist(accountId)
+      : [];
+    const metaByGid = await getFriendMetaByGid(provider, accountId);
+    res.json({
+      ok: true,
+      data: formatFriendBlacklist(stealBlacklist, metaByGid),
+    });
+  });
+
+  app.post("/api/steal-blacklist/toggle", async (req, res) => {
+    const accountId = getAccountOrRespond(req, res, access);
+    if (!accountId) return;
+
+    const gid = Number((req.body || {}).gid);
+    if (!Number.isFinite(gid) || gid <= 0) {
+      return res.status(400).json({ ok: false, error: "Missing gid" });
+    }
+
+    const current = store.getStealBlacklist
+      ? store.getStealBlacklist(accountId)
+      : [];
+    const nextList = current.includes(gid)
+      ? current.filter((item) => item !== gid)
+      : [...current, gid];
+    const saved = store.setStealBlacklist
+      ? store.setStealBlacklist(accountId, nextList)
+      : nextList;
+    if (provider && typeof provider.broadcastConfig === "function") {
+      provider.broadcastConfig(accountId);
+    }
+
+    const metaByGid = await getFriendMetaByGid(provider, accountId);
+    res.json({
+      ok: true,
+      data: formatFriendBlacklist(saved, metaByGid),
+    });
+  });
+
+  app.get("/api/friend/interaction-items", async (req, res) => {
+    const accountId = getAccountOrRespond(req, res, access);
+    if (!accountId) return;
+
+    try {
+      const data = await provider.getFriendInteractionItems(accountId);
+      res.json({ ok: true, data });
+    } catch (error) {
+      sendProviderError(res, error);
+    }
+  });
+
+  app.post("/api/friend/:gid/interaction-items/use-farm", async (req, res) => {
+    const accountId = getAccountOrRespond(req, res, access);
+    if (!accountId) return;
+
+    try {
+      const data = await provider.useFriendFarmInteractionItem(accountId, req.params.gid, req.body?.itemId);
+      res.json({ ok: true, data });
+    } catch (error) {
+      sendProviderError(res, error);
+    }
+  });
+
   app.get("/api/friend-known-gids", (req, res) => {
     const accountId = getAccountOrRespond(req, res, access);
     if (!accountId) return;

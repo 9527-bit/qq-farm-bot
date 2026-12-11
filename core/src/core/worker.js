@@ -553,6 +553,7 @@ async function runStarActivityAutoClaimsUnlocked() {
             getSolarTermsInfo,
             claimSeasonPassportRewards,
             claimSolarTermsReward,
+            runSolarTermsQuizAutoTick,
             claimStarRecordRewards,
             claimQingmeiSeeds,
             brewAndSellQingmeiWine
@@ -601,6 +602,24 @@ async function runStarActivityAutoClaimsUnlocked() {
                         termId: Number(term.id) || 0
                     });
                 }
+            }
+            try {
+                const quizOutcome = await runSolarTermsQuizAutoTick();
+                for (const item of quizOutcome.results || []) {
+                    if (item.error) {
+                        log('活动', `自动节令答题失败（${item.name}）：${item.error}`, {
+                            module: 'activity', event: '节令小札自动答题', result: 'error', termId: item.id
+                        });
+                    } else {
+                        log('活动', `自动节令答题完成（${item.name}）：${item.correct ? '回答正确' : '回答错误'}`, {
+                            module: 'activity', event: '节令小札自动答题', result: item.correct ? 'success' : 'error', termId: item.id
+                        });
+                    }
+                }
+            } catch (quizErr) {
+                log('活动', `自动节令答题检查失败: ${quizErr.message}`, {
+                    module: 'activity', event: '节令小札自动答题', result: 'error'
+                });
             }
         }
 
@@ -1026,6 +1045,60 @@ function startMysteryShopAutoBuyTimer() {
     }, { preventOverlap: true });
 }
 
+function stopRareShopAutoTimer() {
+    workerScheduler.clear('rare_shop_auto_initial');
+    workerScheduler.clear('rare_shop_auto_interval');
+    workerScheduler.clear('rare_shop_auto_after_save');
+}
+
+function runRareShopAutoTick() {
+    const { isRareShopAutomationEnabled, checkRareShopTick } = require('../services/rare-shop-auto');
+    const automation = getAutomation();
+    if (!loginReady || !isRareShopAutomationEnabled(automation)) return Promise.resolve();
+    return checkRareShopTick({ automation, accountId: process.env.FARM_ACCOUNT_ID || 'default' });
+}
+
+function startRareShopAutoTimer() {
+    const { RARE_SHOP_CHECK_INTERVAL_MS } = require('../services/rare-shop-auto');
+    stopRareShopAutoTimer();
+    workerScheduler.setTimeoutTask('rare_shop_auto_initial', 18000, () => {
+        return runRareShopAutoTick().catch(() => null);
+    });
+    workerScheduler.setIntervalTask('rare_shop_auto_interval', RARE_SHOP_CHECK_INTERVAL_MS, () => {
+        return runRareShopAutoTick().catch(() => null);
+    }, { preventOverlap: true });
+}
+
+const CLOSE_FRIEND_FIRST_RUN_DELAY_MS = 150 * 1000;
+
+function stopCloseFriendAutoTimer() {
+    workerScheduler.clear('close_friend_auto_initial');
+    workerScheduler.clear('close_friend_auto_interval');
+    workerScheduler.clear('close_friend_auto_after_save');
+}
+
+function runCloseFriendAutoTick() {
+    if (!loginReady || friendSyncPaused) return Promise.resolve();
+    const automation = getAutomation();
+    const { checkCloseFriendTick, isCloseFriendAutomationEnabled } = require('../services/close-friend-auto');
+    if (!isCloseFriendAutomationEnabled(automation)) return Promise.resolve();
+    const { runExclusiveAutomationTask } = require('../services/automation-lock');
+    return runExclusiveAutomationTask('close_friend', () => checkCloseFriendTick(automation));
+}
+
+function startCloseFriendAutoTimer() {
+    const { closeFriendAutoIntervalMs, isCloseFriendAutomationEnabled } = require('../services/close-friend-auto');
+    stopCloseFriendAutoTimer();
+    if (!loginReady || !isCloseFriendAutomationEnabled(getAutomation())) return;
+    const intervalMs = closeFriendAutoIntervalMs(getAutomation());
+    workerScheduler.setTimeoutTask('close_friend_auto_initial', CLOSE_FRIEND_FIRST_RUN_DELAY_MS, () => {
+        return runCloseFriendAutoTick().catch(() => null);
+    });
+    workerScheduler.setIntervalTask('close_friend_auto_interval', intervalMs, () => {
+        return runCloseFriendAutoTick().catch(() => null);
+    }, { preventOverlap: true });
+}
+
 // ==================== 间隔计算 ====================
 
 function normalizeIntervalRangeSec(minVal, maxVal, defaultVal) {
@@ -1368,6 +1441,21 @@ function applyRuntimeConfig(config, syncStatusAfter = false) {
                 });
             }
 
+            const { rareShopConfigChanged, isRareShopAutomationEnabled } = require('../services/rare-shop-auto');
+            if (isRareShopAutomationEnabled(newAuto) && rareShopConfigChanged(prevAuto, newAuto)) {
+                workerScheduler.setTimeoutTask('rare_shop_auto_after_save', 2500, () => {
+                    return runRareShopAutoTick().catch(() => null);
+                });
+            }
+
+            const { closeFriendAutoConfigChanged, isCloseFriendAutomationEnabled } = require('../services/close-friend-auto');
+            startCloseFriendAutoTimer();
+            if (isCloseFriendAutomationEnabled(newAuto) && closeFriendAutoConfigChanged(prevAuto, newAuto)) {
+                workerScheduler.setTimeoutTask('close_friend_auto_after_save', 1200, () => {
+                    return runCloseFriendAutoTick().catch(() => null);
+                });
+            }
+
             if (!prevAuto?.mall_coupon_gift_buy && newAuto?.mall_coupon_gift_buy) {
                 workerScheduler.setTimeoutTask('mall_coupon_gift_buy_after_save', 2000, () => {
                     if (!loginReady || friendSyncPaused) return;
@@ -1672,6 +1760,8 @@ async function startBot(config) {
         });
         require('../services/yishuhuanfu-auto').startYishuTimer(workerScheduler, () => loginReady && isRunning && !friendSyncPaused);
         startMysteryShopAutoBuyTimer();
+        startRareShopAutoTimer();
+        startCloseFriendAutoTimer();
 
         syncStatus();
     };
@@ -1692,6 +1782,8 @@ async function stopBot() {
 
     stopUnifiedScheduler();
     stopMysteryShopAutoBuyTimer();
+    stopRareShopAutoTimer();
+    stopCloseFriendAutoTimer();
 
     networkEvents.off('kickout', onKickout);
     networkEvents.off('reconnect_failed', onReconnectFailed);
@@ -2000,7 +2092,7 @@ async function executeApiCall(msg) {
             }
             case 'buyMysteryShopGoods': {
                 const { getActiveMysteryShop, buyMysteryShopGoods } = require('../services/mystery-shop');
-                const offer = await getActiveMysteryShop();
+                const offer = await getActiveMysteryShop(true);
                 if (!offer.active || Number(offer.npcId) !== Number(args[0])) {
                     throw new Error('神秘商人商品已失效，请刷新后重试');
                 }
@@ -2010,6 +2102,91 @@ async function executeApiCall(msg) {
             case 'abandonMysteryShop': {
                 const { abandonMysteryShop } = require('../services/mystery-shop');
                 result = await abandonMysteryShop();
+                break;
+            }
+            case 'getRareShop': {
+                const { getRareShopCatalog } = require('../services/rare-shop');
+                result = await getRareShopCatalog();
+                break;
+            }
+            case 'refreshRareShop': {
+                const { refreshWithAd } = require('../services/rare-shop');
+                result = await refreshWithAd();
+                break;
+            }
+            case 'purchaseRareShop': {
+                const { buySlot } = require('../services/rare-shop');
+                result = await buySlot(args[0], args[1], args[2]);
+                break;
+            }
+            case 'getCloseFriendOverview': {
+                const { getCloseFriendOverview } = require('../services/close-friend');
+                result = await getCloseFriendOverview({ force: Boolean(args[0]) });
+                break;
+            }
+            case 'applyCloseFriend': {
+                const { applyCloseFriend } = require('../services/close-friend');
+                result = await applyCloseFriend(args[0], args[1]);
+                break;
+            }
+            case 'acceptCloseFriend': {
+                const { acceptCloseFriend } = require('../services/close-friend');
+                result = await acceptCloseFriend(args[0]);
+                break;
+            }
+            case 'rejectCloseFriend': {
+                const { rejectCloseFriend } = require('../services/close-friend');
+                result = await rejectCloseFriend(args[0]);
+                break;
+            }
+            case 'dissolveCloseFriend': {
+                const { dissolveCloseFriend } = require('../services/close-friend');
+                result = await dissolveCloseFriend(args[0]);
+                break;
+            }
+            case 'setCloseFriendRemark': {
+                const { setCloseFriendRemark } = require('../services/close-friend');
+                result = await setCloseFriendRemark(args[0], args[1]);
+                break;
+            }
+            case 'claimCloseFriendReward': {
+                const { claimCloseFriendReward } = require('../services/close-friend');
+                result = await claimCloseFriendReward(args[0], args[1]);
+                break;
+            }
+            case 'markCloseFriendInteractionsViewed': {
+                const { markInteractionsViewed } = require('../services/close-friend');
+                result = await markInteractionsViewed(args[0]);
+                break;
+            }
+            case 'markCloseFriendApplicationsViewed': {
+                const { markApplicationsViewed } = require('../services/close-friend');
+                result = await markApplicationsViewed(args[0]);
+                break;
+            }
+            case 'getSelfInteractionItems': {
+                const { getSelfInteractionItems } = require('../services/friend-interaction-items');
+                result = await getSelfInteractionItems();
+                break;
+            }
+            case 'useSelfFarmPlacementItem': {
+                const { useSelfFarmPlacementItem } = require('../services/friend-interaction-items');
+                result = await useSelfFarmPlacementItem(args[0], false, args[1] || {});
+                break;
+            }
+            case 'cleanOwnFarmPlacementItems': {
+                const { cleanOwnFarmPlacementItems } = require('../services/friend-interaction-items');
+                result = await cleanOwnFarmPlacementItems(args[0]);
+                break;
+            }
+            case 'getFriendInteractionItems': {
+                const { getFriendInteractionItems } = require('../services/friend-interaction-items');
+                result = await getFriendInteractionItems();
+                break;
+            }
+            case 'useFriendFarmInteractionItem': {
+                const { useFriendFarmInteractionItem } = require('../services/friend-interaction-items');
+                result = await useFriendFarmInteractionItem(args[0], args[1], false);
                 break;
             }
             case 'getActivityShop': {
@@ -2171,6 +2348,11 @@ async function executeApiCall(msg) {
             case 'claimSolarTermsReward': {
                 const { claimSolarTermsReward } = require('../services/activity');
                 result = await claimSolarTermsReward(args[0]);
+                break;
+            }
+            case 'answerSolarTermQuiz': {
+                const { answerSolarTermQuiz } = require('../services/activity');
+                result = await answerSolarTermQuiz(args[0], args[1], args[2]);
                 break;
             }
             case 'claimQingmeiSeeds': {
@@ -2414,17 +2596,23 @@ function syncStatus() {
     const stats = require('../services/stats').getStats(statusData, userState, connected, limits);
 
     const now = Date.now();
+    const auto = getAutomation();
+    const friendOff = auto.friend === false;
+    const helpOff = friendOff || auto.friend_help === false;
+    const stealOff = friendOff || auto.friend_steal === false;
     const farmRemainSec = Math.max(0, Math.ceil((Number(nextFarmRunAt || 0) - now) / 1000));
-    const helpRemainSec = Math.max(0, Math.ceil((Number(nextHelpRunAt || 0) - now) / 1000));
-    const stealRemainSec = Math.max(0, Math.ceil((Number(nextStealRunAt || 0) - now) / 1000));
+    const helpRemainSecRaw = Math.max(0, Math.ceil((Number(nextHelpRunAt || 0) - now) / 1000));
+    const stealRemainSecRaw = Math.max(0, Math.ceil((Number(nextStealRunAt || 0) - now) / 1000));
 
     stats.nextChecks = {
         farmRemainSec,
-        helpRemainSec,
-        stealRemainSec,
-        friendRemainSec: Math.max(helpRemainSec, stealRemainSec)
+        helpRemainSec: helpOff ? -1 : helpRemainSecRaw,
+        stealRemainSec: stealOff ? -1 : stealRemainSecRaw,
+        friendRemainSec: Math.max(helpOff ? 0 : helpRemainSecRaw, stealOff ? 0 : stealRemainSecRaw),
+        helpDisabled: helpOff,
+        stealDisabled: stealOff,
     };
-    stats.automation = getAutomation();
+    stats.automation = auto;
     stats.levelProgress = levelProgress;
     stats.configRevision = appliedConfigRevision;
 
