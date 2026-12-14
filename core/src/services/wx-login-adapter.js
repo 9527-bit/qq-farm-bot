@@ -250,7 +250,11 @@ async function checkQR(uuid, owner) {
                 wxSessions.delete(sessionId);
                 wxLogin.destroy(entry.session);
               }
-              return { Success: false, Message: '微信授权回调被拒绝（HTTP 403），本次二维码已失效' };
+              return {
+                Success: false,
+                ErrorCode: 'WX_CALLBACK_DENIED',
+                Message: `微信授权回调被拒绝（HTTP 403，${error.denialLabel || '其他响应'}），本次二维码已失效`,
+              };
             }
             entry.confirmPromise = null;
             throw error;

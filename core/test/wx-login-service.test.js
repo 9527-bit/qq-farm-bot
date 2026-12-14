@@ -187,3 +187,41 @@ test('HTTP 403 ends the QR attempt, suppresses late polls and never echoes the r
   assert.equal(session.guid, undefined);
   assert.equal(session.cookies.byDomain.size, 0);
 });
+
+test('callback rejection reports only fixed, safe diagnostic labels', async (t) => {
+  const adapter = require('../src/services/wx-login-adapter');
+  const owner = 'fixture-owner';
+  t.mock.method(adapter.wxLogin, 'createQrSession', async () => ({
+    session: { cookies: new _test.CookieJar(), guid: 'b'.repeat(32), oauthCode: 'fixture-only' },
+    qr: Buffer.from('mock'),
+  }));
+  t.mock.method(adapter.wxLogin, 'poll', async () => 'authorized');
+  const samples = [
+    ['{"code":-107,"msg":"RC_NO_AUTH_ERR","token":"fixture-private"}', '业务码 -107'],
+    ['{"code":"-107","msg":"fixture-private"}', '业务码 -107'],
+    ['{"code":-109,"msg":"fixture-private"}', '业务码 -109'],
+    ['{"code":123456,"msg":"fixture-private"}', '其他 JSON 响应'],
+    ['{"code":"-107 fixture-private"}', '其他 JSON 响应'],
+    ['{"code":[-107]}', '其他 JSON 响应'],
+    ['<!doctype html><html>fixture-private</html>', '网页响应'],
+    ['   ', '空响应'],
+    ['{"code":-107,', '其他响应'],
+    ['fixture-private', '其他响应'],
+  ];
+  let body;
+  const requests = t.mock.method(global, 'fetch', async () => new Response(body, {
+    status: 403, headers: setCookieHeaders(['mock=fixture-private-header']),
+  }));
+  for (const [input, label] of samples) {
+    body = input;
+    const { Data: { Uuid: id } } = await adapter.getQRCode(owner);
+    const result = await adapter.checkQR(id, owner);
+    assert.deepEqual(result, {
+      Success: false,
+      ErrorCode: 'WX_CALLBACK_DENIED',
+      Message: `微信授权回调被拒绝（HTTP 403，${label}），本次二维码已失效`,
+    });
+    assert.match((await adapter.checkQR(id, owner)).Message, /过期/);
+  }
+  assert.equal(requests.mock.callCount(), samples.length);
+});

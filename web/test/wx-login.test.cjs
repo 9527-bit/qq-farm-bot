@@ -63,3 +63,37 @@ test('QR acquisition failure shows a retryable terminal message', async () => {
   assert.equal(store.statusMessage.value, '二维码获取失败，请重试')
   assert.match(store.errorMessage.value, /HTTP 403/)
 })
+
+test('callback rejection removes the QR, preserves the diagnostic and ignores late success', async () => {
+  let finish
+  let calls = 0
+  const message = '微信授权回调被拒绝（HTTP 403，业务码 -107），本次二维码已失效'
+  const store = setup(async () => {
+    if (++calls === 1) return new Promise(resolve => { finish = resolve })
+    return response({ Success: false, ErrorCode: 'WX_CALLBACK_DENIED', Message: message })
+  })
+  store.qrCode.value = 'fixture-old-image'
+  store.qrCreatedAt.value = 100
+  const pending = store.checkLogin()
+  assert.equal((await store.checkLogin()).success, false)
+  assert.equal(store.qrCode.value, null)
+  assert.equal(store.qrCreatedAt.value, 0)
+  assert.equal(store.uuid.value, '')
+  finish(response({ code: 0, data: { wxid: 'stale' } }))
+  assert.equal((await pending).success, false)
+  assert.equal((await store.checkLogin()).success, false)
+  assert.equal(calls, 2)
+  assert.equal(store.wxid.value, '')
+  assert.equal(store.status.value, 'error')
+  assert.equal(store.errorMessage.value, message)
+  assert.doesNotMatch(store.statusMessage.value, /刷新|重试/)
+})
+
+test('an HTTP 403 from the panel is distinct from a callback rejection', async () => {
+  const store = setup(async () => ({ ok: false, status: 403 }))
+  await store.checkLogin()
+  assert.equal(store.status.value, 'error')
+  assert.equal(store.uuid.value, 'original')
+  assert.match(store.errorMessage.value, /HTTP 403/)
+  assert.doesNotMatch(store.errorMessage.value, /授权回调/)
+})

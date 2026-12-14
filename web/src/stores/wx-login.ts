@@ -165,6 +165,15 @@ export const useWxLoginStore = defineStore('wx-login', () => {
         data = { Success: false, Message: result.msg || '登录检查失败' }
       }
 
+      if (data.Success === false && data.ErrorCode === 'WX_CALLBACK_DENIED') {
+        // 清空旧码和 uuid，使同一轮尚未返回的查询也失效。
+        resetState()
+        status.value = 'error'
+        statusMessage.value = '本次扫码已停止'
+        errorMessage.value = data.Message || '微信授权回调被拒绝（HTTP 403）'
+        return { success: false }
+      }
+
       const acctResp = data?.Data?.acctSectResp || data?.Data?.AcctSectResp
       const userName = acctResp?.userName || acctResp?.UserName
       const nickName = acctResp?.nickName || acctResp?.NickName || '微信用户'

@@ -1,6 +1,6 @@
 const crypto = require('node:crypto');
 const { getNativeWxLoginCode } = require('./native-protocol');
-const { credentialResponseError } = require('./credential-errors');
+const { credentialResponseError, describeCallbackDenial } = require('./credential-errors');
 const { createAppStoreGuid, registerAppStoreGuid } = require('./appstore-guid');
 
 const QR_CONNECT_URL = 'https://open.weixin.qq.com/connect/qrconnect';
@@ -308,6 +308,7 @@ class WxLoginService {
       const error = new Error(`WeChat authorization callback failed (HTTP ${callback.status})`);
       error.wxStage = 'oauth_callback';
       error.httpStatus = callback.status;
+      if (callback.status === 403) error.denialLabel = describeCallbackDenial(callback.body);
       throw error;
     }
     const openid = requiredCookie(session.cookies, 'openid', callbackHost);

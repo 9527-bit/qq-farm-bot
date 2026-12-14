@@ -1,3 +1,19 @@
+/** 仅返回固定标签。回包文本、未知数字（可能是标识符）和解析错误都不能透传。 */
+function describeCallbackDenial(body) {
+  if (!Buffer.isBuffer(body) || body.length > 64 * 1024) return '其他响应';
+  const text = body.toString('utf8').trim();
+  if (!text) return '空响应';
+  if (/^<(?:!doctype\s+html|html|head|body)\b/i.test(text)) return '网页响应';
+  try {
+    const code = JSON.parse(text)?.code;
+    if (code === -107 || code === '-107') return '业务码 -107';
+    if (code === -109 || code === '-109') return '业务码 -109';
+    return '其他 JSON 响应';
+  } catch {
+    return '其他响应';
+  }
+}
+
 /** 错误是否来自 refresh_token 成功之后的 login_buffer 阶段。 */
 function isLoginBufferStageError(raw) {
   return String(raw || '').toLowerCase().includes('login_buffer failed');
@@ -74,6 +90,7 @@ function sanitizeWxCredentialError(raw) {
 }
 
 module.exports = {
+  describeCallbackDenial,
   isDefinitiveWxCredentialError,
   isLoginBufferStageError,
   shouldRefreshForCodeError,
