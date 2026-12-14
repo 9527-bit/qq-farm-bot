@@ -1,6 +1,7 @@
 const crypto = require('node:crypto');
 const { getNativeWxLoginCode } = require('./native-protocol');
 const { credentialResponseError } = require('./credential-errors');
+const { createAppStoreGuid, registerAppStoreGuid } = require('./appstore-guid');
 
 const QR_CONNECT_URL = 'https://open.weixin.qq.com/connect/qrconnect';
 const QR_IMAGE_BASE = 'https://open.weixin.qq.com/connect/qrcode/';
@@ -11,6 +12,8 @@ const REFRESH_TOKEN_URL = 'https://yybadaccess.3g.qq.com/pc_yyb_auth/pcyyb_refre
 const USER_INFO_URL = 'https://yybadaccess.3g.qq.com/pc_yyb/pcyyb_get_user_info';
 const OAUTH_APP_ID = 'wxd44977328b36e647';
 const USER_AGENT = 'Mozilla/5.0';
+const YYB_CLIENT_USER_AGENT = 'YYBAppClient/5.10.8200.6949';
+const WECHAT_OAUTH_REFERER = 'https://open.weixin.qq.com/';
 const LOGIN_BUFFER_ACCESS_KEY = 'wgrdg373hy26ww2';
 const DEFAULT_CREDENTIAL_EXPIRES_IN_SECONDS = 7200;
 
@@ -54,7 +57,9 @@ function storeCookies(cookies, headers) {
     const pair = value.split(';', 1)[0].trim();
     const separator = pair.indexOf('=');
     if (separator > 0) {
-      cookies.set(pair.slice(0, separator), pair.slice(separator + 1));
+      const name = pair.slice(0, separator).trim();
+      const value = pair.slice(separator + 1).trim().replace(/^"([^"]*)"$/, '$1');
+      cookies.set(name, value);
     }
   }
 }
@@ -68,7 +73,7 @@ async function request(url, cookies, init = {}, timeout = 35e3) {
     let body = init.body;
     for (let redirects = 0; redirects <= 5; redirects++) {
       const headers = new Headers(init.headers);
-      headers.set('User-Agent', USER_AGENT);
+      if (!headers.has('User-Agent')) headers.set('User-Agent', USER_AGENT);
       if (cookies && cookies.size && !headers.has('Cookie')) {
         headers.set('Cookie', cookieHeader(cookies));
       }
@@ -138,14 +143,22 @@ function getWxCredentialSnapshot(session) {
 }
 
 class WxLoginService {
+  constructor(options = {}) {
+    this.registerAppStoreGuid = typeof options.registerAppStoreGuid === 'function'
+      ? options.registerAppStoreGuid
+      : registerAppStoreGuid;
+  }
+
   async createQrSession() {
     const cookies = new Map();
+    const guid = createAppStoreGuid();
+    await this.registerAppStoreGuid(guid);
     const params = new URLSearchParams({
       appid: OAUTH_APP_ID,
       redirect_uri: `${CALLBACK_URL}?login_type=WX`,
       response_type: 'code',
       scope: 'snsapi_login,snsapi_runtime_pcsdk',
-      state: 'web',
+      state: guid,
       fast_login: '1',
       self_redirect: 'true',
     });
@@ -159,7 +172,7 @@ class WxLoginService {
     if (qr.status < 200 || qr.status >= 300) {
       throw new Error(`Unable to download WeChat QR image (HTTP ${qr.status})`);
     }
-    return { session: { cookies, uuid }, qr: qr.body };
+    return { session: { cookies, uuid, guid }, qr: qr.body };
   }
 
   async poll(session) {
@@ -186,8 +199,19 @@ class WxLoginService {
 
   async confirm(session) {
     if (!session.oauthCode) throw new Error('Waiting for scan authorization');
-    const params = new URLSearchParams({ login_type: 'WX', code: session.oauthCode, state: 'web' });
-    const callback = await request(`${CALLBACK_URL}?${params}`, session.cookies);
+    const guid = String(session.guid || '');
+    if (!/^[a-f0-9]{32}$/.test(guid)) {
+      throw new Error('WeChat OAuth session is missing its App Store GUID; refresh the QR code');
+    }
+    session.cookies.set('guid', guid);
+    const params = new URLSearchParams({ login_type: 'WX', code: session.oauthCode, state: guid });
+    const callback = await request(`${CALLBACK_URL}?${params}`, session.cookies, {
+      headers: {
+        'User-Agent': YYB_CLIENT_USER_AGENT,
+        'Referer': WECHAT_OAUTH_REFERER,
+        'Ual-Access-Guid': guid,
+      },
+    });
     if (callback.status < 200 || callback.status >= 400) {
       throw new Error(`WeChat authorization callback failed (HTTP ${callback.status})`);
     }
@@ -259,7 +283,7 @@ class WxLoginService {
         'Ual-Access-Login-Type': '2',
         'Ual-Access-Openid': session.openid,
         'Ual-Access-Businessid': 'pc_yyb',
-        'Ual-Access-Guid': 'web',
+        'Ual-Access-Guid': String(session.guid || 'web'),
         'Ual-Access-Nonce': nonce,
         'Ual-Access-Requestid': String(crypto.randomInt(1e3, 1e4)),
         'Ual-Access-Signature': signature,
@@ -440,4 +464,5 @@ module.exports = {
   WxLoginService,
   WxCredentialRefreshError,
   getWxCredentialSnapshot,
+  _test: { storeCookies, YYB_CLIENT_USER_AGENT, WECHAT_OAUTH_REFERER },
 };

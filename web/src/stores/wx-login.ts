@@ -92,6 +92,7 @@ export const useWxLoginStore = defineStore('wx-login', () => {
       }
       else {
         status.value = 'error'
+        statusMessage.value = '二维码获取失败，请重试'
         qrCreatedAt.value = 0
         errorMessage.value = data.Message || '获取二维码失败'
         return false
@@ -99,6 +100,7 @@ export const useWxLoginStore = defineStore('wx-login', () => {
     }
     catch (e: any) {
       status.value = 'error'
+      statusMessage.value = '二维码获取失败，请重试'
       qrCreatedAt.value = 0
       errorMessage.value = `请求失败: ${e.message}`
       return false
@@ -182,6 +184,7 @@ export const useWxLoginStore = defineStore('wx-login', () => {
       }
       else {
         status.value = 'error'
+        statusMessage.value = '二维码登录失败，请刷新二维码后重试'
         errorMessage.value = data.Message || '登录检查失败'
         return { success: false }
       }
@@ -195,6 +198,7 @@ export const useWxLoginStore = defineStore('wx-login', () => {
         return { success: false }
       }
       status.value = 'error'
+      statusMessage.value = '二维码登录失败，请刷新二维码后重试'
       errorMessage.value = `请求失败: ${e.message}`
       return { success: false }
     }

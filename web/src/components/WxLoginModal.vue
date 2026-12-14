@@ -45,6 +45,9 @@ const { pause: stopCheck, resume: startCheck } = useIntervalFn(async () => {
       // 自动添加账号
       await handleAutoAddAccount(result.wxid, result.nickname, result.avatar)
     }
+    else if (wxLoginStore.errorMessage) {
+      stopCheck()
+    }
   }
   finally {
     checking.value = false

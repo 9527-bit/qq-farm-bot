@@ -39,6 +39,7 @@ test('HTTP and business failures remain terminal', async () => {
     const store = setup(async () => result)
     await store.checkLogin()
     assert.equal(store.status.value, 'error')
+    assert.equal(store.statusMessage.value, '二维码登录失败，请刷新二维码后重试')
     assert.ok(store.errorMessage.value)
   }
 })
@@ -52,4 +53,13 @@ test('old request cannot overwrite a reset session', async () => {
   assert.equal((await pending).success, false)
   assert.equal(store.status.value, 'idle')
   assert.equal(store.wxid.value, '')
+})
+
+
+test('QR acquisition failure shows a retryable terminal message', async () => {
+  const store = setup(async () => ({ ok: false, status: 403 }))
+  assert.equal(await store.getQRCode(), false)
+  assert.equal(store.status.value, 'error')
+  assert.equal(store.statusMessage.value, '二维码获取失败，请重试')
+  assert.match(store.errorMessage.value, /HTTP 403/)
 })

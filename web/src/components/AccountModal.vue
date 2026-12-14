@@ -159,6 +159,9 @@ async function pollWxLogin(refreshExpired = true) {
         })
       }
     }
+    else if (wxLoginStore.errorMessage) {
+      stopWxCheck()
+    }
   }
   finally {
     wxChecking.value = false
