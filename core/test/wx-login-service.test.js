@@ -45,9 +45,16 @@ test('OAuth QR session waits for GUID activation and echoes the same state on th
 
     if (requestUrl.hostname === 'open.weixin.qq.com' && requestUrl.pathname.endsWith('/qrconnect')) {
       sequence.push('oauth');
-      return new Response('<img src="/connect/qrcode/fixture-qr">', { status: 200 });
+      return new Response('<img src="/connect/qrcode/fixture-qr">', {
+        status: 200,
+        headers: setCookieHeaders([
+          'wx_session=fixture-wechat-only; Domain=.weixin.qq.com',
+          'wx_host_only=fixture-host-cookie',
+        ]),
+      });
     }
     if (requestUrl.hostname === 'open.weixin.qq.com' && requestUrl.pathname.includes('/qrcode/')) {
+      assert.equal(headers.get('cookie'), 'wx_session=fixture-wechat-only; wx_host_only=fixture-host-cookie');
       return new Response(Buffer.from([0x89, 0x50, 0x4e, 0x47]), { status: 200 });
     }
     if (requestUrl.pathname.endsWith('/pc_yyb/pcyyb_oauth')) {
@@ -55,23 +62,26 @@ test('OAuth QR session waits for GUID activation and echoes the same state on th
       assert.equal(requestUrl.searchParams.get('state'), session.guid);
       assert.equal(requestUrl.searchParams.get('code'), 'fixture-oauth-code');
       assert.equal(headers.get('cookie').split('; ').includes(`guid=${session.guid}`), true);
+      assert.equal(headers.get('cookie').includes('wx_session='), false);
       assert.equal(headers.get('user-agent'), _test.YYB_CLIENT_USER_AGENT);
       assert.equal(headers.get('referer'), _test.WECHAT_OAUTH_REFERER);
       assert.equal(headers.get('ual-access-guid'), session.guid);
       return new Response('', {
         status: 200,
         headers: setCookieHeaders([
-          'openid=fixture-openid',
-          'accesstoken=fixture-access-token',
-          'refreshtoken=fixture-refresh-token',
-          'logintype=WX',
-          'expires_in=7200',
-          'scope="snsapi_login,snsapi_runtime_pcsdk"',
+          'openid=fixture-openid; Domain=.3g.qq.com',
+          'accesstoken=fixture-access-token; Domain=.3g.qq.com',
+          'refreshtoken=fixture-refresh-token; Domain=.3g.qq.com',
+          'logintype=WX; Domain=.3g.qq.com',
+          'expires_in=7200; Domain=.3g.qq.com',
+          'scope="snsapi_login,snsapi_runtime_pcsdk"; Domain=.3g.qq.com',
         ]),
       });
     }
     if (requestUrl.pathname.endsWith('/pcyyb_get_wx_login_buffer_auth')) {
       sequence.push('login_buffer');
+      const cookieHeader = headers.get('cookie');
+      assert.equal(cookieHeader, 'openid=fixture-openid; accesstoken=fixture-access-token; refreshtoken=fixture-refresh-token');
       return new Response(JSON.stringify({
         code: 0,
         ext_info: { list_s: { login_buffer: { value: ['fixture-login-buffer'] } } },
@@ -129,8 +139,51 @@ test('QR creation does not contact OAuth when GUID activation fails', async (t) 
   assert.equal(fetchCalls, 0);
 });
 
-test('quoted OAuth scope cookies are unwrapped before reuse', () => {
-  const cookies = new Map();
-  _test.storeCookies(cookies, setCookieHeaders(['scope="snsapi_login,snsapi_runtime_pcsdk"']));
-  assert.equal(cookies.get('scope'), 'snsapi_login,snsapi_runtime_pcsdk');
+test('cookies are scoped to their response domain and quoted values are unwrapped', () => {
+  const cookies = new _test.CookieJar();
+  _test.storeCookies(
+    cookies,
+    setCookieHeaders([
+      'scope="snsapi_login,snsapi_runtime_pcsdk"; Domain=.weixin.qq.com',
+      'wx_session=fixture-wechat-only; Domain=.weixin.qq.com',
+      'wx_host_only=fixture-host-cookie',
+    ]),
+    'https://open.weixin.qq.com/connect/qrconnect',
+  );
+  assert.equal(cookies.get('open.weixin.qq.com', 'scope'), 'snsapi_login,snsapi_runtime_pcsdk');
+  assert.equal(cookies.header('https://long.open.weixin.qq.com/connect/l/qrconnect'), 'scope=snsapi_login,snsapi_runtime_pcsdk; wx_session=fixture-wechat-only');
+  assert.equal(cookies.header('https://open.weixin.qq.com/connect/qrcode'), 'scope=snsapi_login,snsapi_runtime_pcsdk; wx_session=fixture-wechat-only; wx_host_only=fixture-host-cookie');
+  assert.equal(cookies.header('https://yybadaccess.3g.qq.com/pc_yyb/pcyyb_oauth'), '');
+});
+
+test('HTTP 403 ends the QR attempt, suppresses late polls and never echoes the response', async (t) => {
+  const adapter = require('../src/services/wx-login-adapter');
+  const session = { cookies: new _test.CookieJar(), guid: 'a'.repeat(32), oauthCode: 'fixture-only' };
+  t.mock.method(adapter.wxLogin, 'createQrSession', async () => ({ session, qr: Buffer.from('mock') }));
+  let release;
+  const late = new Promise(resolve => { release = resolve; });
+  let polls = 0;
+  t.mock.method(adapter.wxLogin, 'poll', async () => ++polls === 1 ? late : 'authorized');
+  const requests = t.mock.method(global, 'fetch', async () => new Response('fixture-private-body', {
+    status: 403, headers: setCookieHeaders(['mock=fixture-private-header']),
+  }));
+  const owner = 'fixture-owner';
+  const { Data: { Uuid: id } } = await adapter.getQRCode(owner);
+  const pending = adapter.checkQR(id, owner);
+  const rejected = await adapter.checkQR(id, owner);
+  release('authorized');
+  const stale = await pending;
+  const again = await adapter.checkQR(id, owner);
+  assert.equal(rejected.Success, false);
+  assert.match(rejected.Message, /HTTP 403/);
+  assert.doesNotMatch(JSON.stringify([rejected, stale, again]), /fixture-|a{32}/);
+  assert.equal(requests.mock.callCount(), 1);
+  assert.equal(polls, 2);
+  for (const result of [stale, again]) {
+    assert.equal(result.Success, false);
+    assert.match(result.Message, /过期/);
+  }
+  assert.equal(session.oauthCode, undefined);
+  assert.equal(session.guid, undefined);
+  assert.equal(session.cookies.byDomain.size, 0);
 });

@@ -40,15 +40,105 @@ function positiveSeconds(value, fallback = DEFAULT_CREDENTIAL_EXPIRES_IN_SECONDS
   return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
 }
 
-function cookieHeader(cookies) {
-  return [...cookies].map(([name, value]) => `${name}=${value}`).join('; ');
+class CookieJar {
+  constructor() {
+    this.byDomain = new Map();
+  }
+
+  normalizeDomain(value) {
+    return String(value || '').trim().toLowerCase().replace(/^\./, '');
+  }
+
+  set(host, name, value, domain) {
+    const hostName = this.normalizeDomain(host);
+    const key = this.normalizeDomain(domain || hostName);
+    if (!hostName || !key) return;
+    if (domain && hostName !== key && !hostName.endsWith(`.${key}`)) return;
+    let bucket = this.byDomain.get(key);
+    if (!bucket) {
+      bucket = new Map();
+      this.byDomain.set(key, bucket);
+    }
+    bucket.set(name, { value, hostOnly: !domain });
+  }
+
+  get(host, name) {
+    return this.entries(host).get(name);
+  }
+
+  entries(host) {
+    const target = this.normalizeDomain(host);
+    const result = new Map();
+    for (const [domain, bucket] of this.byDomain) {
+      for (const [name, cookie] of bucket) {
+        if (target === domain || (!cookie.hostOnly && target.endsWith(`.${domain}`))) {
+          result.set(name, cookie.value);
+        }
+      }
+    }
+    return result;
+  }
+
+  header(rawUrl) {
+    let host;
+    try {
+      host = new URL(rawUrl).hostname;
+    } catch {
+      return '';
+    }
+    return [...this.entries(host)].map(([name, value]) => `${name}=${value}`).join('; ');
+  }
+
+  absorb(rawUrl, headers) {
+    let host;
+    try {
+      host = new URL(rawUrl).hostname;
+    } catch {
+      return;
+    }
+    const headerValue = headers.get('set-cookie');
+    const values = typeof headers.getSetCookie === 'function'
+      ? headers.getSetCookie()
+      : headerValue ? [headerValue] : [];
+    for (const value of values) {
+      const parts = String(value || '').split(';');
+      const pair = (parts.shift() || '').trim();
+      const separator = pair.indexOf('=');
+      if (separator <= 0) continue;
+      const name = pair.slice(0, separator).trim();
+      const cookieValue = pair.slice(separator + 1).trim().replace(/^"([^"]*)"$/, '$1');
+      let domain;
+      for (const attribute of parts) {
+        const index = attribute.indexOf('=');
+        if (index > 0 && attribute.slice(0, index).trim().toLowerCase() === 'domain') {
+          domain = attribute.slice(index + 1).trim();
+        }
+      }
+      this.set(host, name, cookieValue, domain);
+    }
+  }
+
+  clear() {
+    this.byDomain.clear();
+  }
+}
+
+function cookieHeader(cookies, url) {
+  if (!cookies) return '';
+  if (typeof cookies.header === 'function') return cookies.header(url);
+  if (cookies instanceof Map) return [...cookies].map(([name, value]) => `${name}=${value}`).join('; ');
+  return '';
 }
 
 function cookieHeaderValue(value) {
   return String(value || '').replace(/[\r\n;]/g, '');
 }
 
-function storeCookies(cookies, headers) {
+function storeCookies(cookies, headers, url) {
+  if (cookies && typeof cookies.absorb === 'function') {
+    cookies.absorb(url, headers);
+    return;
+  }
   const headerValue = headers.get('set-cookie');
   const values = typeof headers.getSetCookie === 'function'
     ? headers.getSetCookie()
@@ -58,8 +148,8 @@ function storeCookies(cookies, headers) {
     const separator = pair.indexOf('=');
     if (separator > 0) {
       const name = pair.slice(0, separator).trim();
-      const value = pair.slice(separator + 1).trim().replace(/^"([^"]*)"$/, '$1');
-      cookies.set(name, value);
+      const cookieValue = pair.slice(separator + 1).trim().replace(/^"([^"]*)"$/, '$1');
+      cookies.set(name, cookieValue);
     }
   }
 }
@@ -74,8 +164,9 @@ async function request(url, cookies, init = {}, timeout = 35e3) {
     for (let redirects = 0; redirects <= 5; redirects++) {
       const headers = new Headers(init.headers);
       if (!headers.has('User-Agent')) headers.set('User-Agent', USER_AGENT);
-      if (cookies && cookies.size && !headers.has('Cookie')) {
-        headers.set('Cookie', cookieHeader(cookies));
+      if (!headers.has('Cookie')) {
+        const cookie = cookieHeader(cookies, currentUrl);
+        if (cookie) headers.set('Cookie', cookie);
       }
       const response = await fetch(currentUrl, {
         ...init,
@@ -85,7 +176,7 @@ async function request(url, cookies, init = {}, timeout = 35e3) {
         redirect: 'manual',
         signal: controller.signal,
       });
-      if (cookies) storeCookies(cookies, response.headers);
+      if (cookies) storeCookies(cookies, response.headers, currentUrl);
       const location = response.headers.get('location');
       if (response.status < 300 || response.status >= 400 || !location) {
         return {
@@ -106,8 +197,8 @@ async function request(url, cookies, init = {}, timeout = 35e3) {
   }
 }
 
-function requiredCookie(cookies, name) {
-  const value = cookies.get(name);
+function requiredCookie(cookies, name, host) {
+  const value = cookies instanceof CookieJar ? cookies.get(host, name) : cookies.get(name);
   if (!value) throw new Error(`WeChat OAuth callback did not provide ${name}`);
   return value;
 }
@@ -150,7 +241,7 @@ class WxLoginService {
   }
 
   async createQrSession() {
-    const cookies = new Map();
+    const cookies = new CookieJar();
     const guid = createAppStoreGuid();
     await this.registerAppStoreGuid(guid);
     const params = new URLSearchParams({
@@ -203,7 +294,8 @@ class WxLoginService {
     if (!/^[a-f0-9]{32}$/.test(guid)) {
       throw new Error('WeChat OAuth session is missing its App Store GUID; refresh the QR code');
     }
-    session.cookies.set('guid', guid);
+    const callbackHost = new URL(CALLBACK_URL).hostname;
+    session.cookies.set(callbackHost, 'guid', guid);
     const params = new URLSearchParams({ login_type: 'WX', code: session.oauthCode, state: guid });
     const callback = await request(`${CALLBACK_URL}?${params}`, session.cookies, {
       headers: {
@@ -213,13 +305,16 @@ class WxLoginService {
       },
     });
     if (callback.status < 200 || callback.status >= 400) {
-      throw new Error(`WeChat authorization callback failed (HTTP ${callback.status})`);
+      const error = new Error(`WeChat authorization callback failed (HTTP ${callback.status})`);
+      error.wxStage = 'oauth_callback';
+      error.httpStatus = callback.status;
+      throw error;
     }
-    const openid = requiredCookie(session.cookies, 'openid');
-    const accessToken = requiredCookie(session.cookies, 'accesstoken');
-    const refreshToken = session.cookies.get('refreshtoken') || '';
-    const loginType = session.cookies.get('logintype') || 'WX';
-    const expiresIn = positiveSeconds(session.cookies.get('expires_in'));
+    const openid = requiredCookie(session.cookies, 'openid', callbackHost);
+    const accessToken = requiredCookie(session.cookies, 'accesstoken', callbackHost);
+    const refreshToken = session.cookies.get(callbackHost, 'refreshtoken') || '';
+    const loginType = session.cookies.get(callbackHost, 'logintype') || 'WX';
+    const expiresIn = positiveSeconds(session.cookies.get(callbackHost, 'expires_in'));
     const expiresAt = Date.now() + expiresIn * 1000;
     const payload = JSON.stringify({
       extInfo: {
@@ -236,7 +331,7 @@ class WxLoginService {
     const signature = crypto.createHash('md5')
       .update(`${payload}${timestamp}${LOGIN_BUFFER_ACCESS_KEY}${nonce}`)
       .digest('hex');
-    const response = await request(LOGIN_BUFFER_URL, session.cookies, {
+    const response = await request(LOGIN_BUFFER_URL, null, {
       method: 'POST',
       body: payload,
       headers: {
@@ -245,6 +340,7 @@ class WxLoginService {
         'Ual-Access-Timestamp': timestamp,
         'Ual-Access-Nonce': nonce,
         'Ual-Access-Signature': signature,
+        Cookie: `openid=${cookieHeaderValue(openid)}; accesstoken=${cookieHeaderValue(accessToken)}; refreshtoken=${cookieHeaderValue(refreshToken)}`,
       },
     });
     if (response.status < 200 || response.status >= 300) {
@@ -446,6 +542,8 @@ class WxLoginService {
   destroy(session) {
     if (!session) return;
     if (session.cookies && typeof session.cookies.clear === 'function') session.cookies.clear();
+    session.guid = undefined;
+    session.uuid = undefined;
     session.oauthCode = undefined;
     session.openid = undefined;
     session.accesstoken = undefined;
@@ -464,5 +562,5 @@ module.exports = {
   WxLoginService,
   WxCredentialRefreshError,
   getWxCredentialSnapshot,
-  _test: { storeCookies, YYB_CLIENT_USER_AGENT, WECHAT_OAUTH_REFERER },
+  _test: { CookieJar, cookieHeader, storeCookies, YYB_CLIENT_USER_AGENT, WECHAT_OAUTH_REFERER },
 };

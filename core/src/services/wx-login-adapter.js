@@ -213,6 +213,10 @@ async function checkQR(uuid, owner) {
   }
   try {
     const status = await wxLogin.poll(entry.session);
+    // A concurrent check may have invalidated this QR while the poll was pending.
+    if (wxSessions.get(sessionId) !== entry) {
+      return { Success: false, Message: '二维码已过期，请重新获取' };
+    }
     switch (status) {
       case 'waiting':
         return { Success: true, Data: { status: 0 } };
@@ -241,6 +245,13 @@ async function checkQR(uuid, owner) {
             await entry.confirmPromise;
             entry.confirmed = true;
           } catch (error) {
+            if (error?.wxStage === 'oauth_callback' && error.httpStatus === 403) {
+              if (wxSessions.get(sessionId) === entry) {
+                wxSessions.delete(sessionId);
+                wxLogin.destroy(entry.session);
+              }
+              return { Success: false, Message: '微信授权回调被拒绝（HTTP 403），本次二维码已失效' };
+            }
             entry.confirmPromise = null;
             throw error;
           }
